@@ -65,9 +65,9 @@ const STATIC_MOVERS = [
 /* ── ACTIVE DATA STATE ────────────────────────────────────── */
 let allListings      = [];      // full dataset (from DB or static)
 let filteredListings = [];
-let displayedCount   = 6;
+let displayedCount   = 20;
 const LISTING_CACHE  = new Map(); // id -> full property object, keeps cards light
-const PAGE_SIZE     = 6;
+const PAGE_SIZE     = 20;
 
 let allMovers       = [];
 let filteredMovers  = [];
@@ -103,6 +103,7 @@ async function initAuth() {
             await loadUserProfile(session.user.id);
             updateAuthUI(true);
             subscribeMessageChannel();
+            startHeartbeat();
         } else {
             currentUser    = null;
             currentProfile = null;
@@ -117,7 +118,24 @@ async function initAuth() {
         await loadUserProfile(session.user.id);
         updateAuthUI(true);
         subscribeMessageChannel();
+        startHeartbeat();
     }
+}
+
+/* ── PRESENCE HEARTBEAT (marks me online; server throttles to 1 write/2min) ─ */
+let __heartbeatTimer = null;
+function startHeartbeat() {
+    if (__heartbeatTimer) return;
+    const beat = () => {
+        try {
+            if (!currentUser) return;
+            if (typeof document !== 'undefined' && document.visibilityState && document.visibilityState !== 'visible') return;
+            const client = sb();
+            if (client && typeof client.rpc === 'function') client.rpc('heartbeat').then(() => {}, () => {});
+        } catch (_) {}
+    };
+    beat();
+    __heartbeatTimer = setInterval(beat, 60000);
 }
 
 async function loadUserProfile(userId) {
@@ -144,6 +162,24 @@ async function loadUserProfile(userId) {
         }
         if (i < 2) await new Promise(r => setTimeout(r, 150)); 
     }
+
+    // Still no profile after retries: revalidate the session. A deleted
+    // account yields no session (getSession clears it and fires SIGNED_OUT),
+    // so sign out locally instead of idling as logged-in with no account.
+    // A live session means the profile is just pending — keep the
+    // optimistic placeholder above.
+    try {
+        const hadUser = !!currentUser;
+        const { data: { session } } = await client.auth.getSession();
+        if (!session?.user && hadUser) {
+            currentUser    = null;
+            currentProfile = null;
+            updateAuthUI(false);
+            closeModal('dashboard-modal');
+            closeModal('messages-modal');
+            showToast('Your account no longer exists. You have been signed out.', 'error', 6000);
+        }
+    } catch (_) {}
 }
 
 function updateAuthUI(isLoggedIn) {
@@ -216,9 +252,12 @@ function toggleUserMenu() {
 
 /* ── MESSAGE SYSTEM ─────────────────────────────────────── */
 function openMessagesModal(partnerId, partnerName) {
-    if (!partnerId) { showToast('This mover has no chat profile yet.', 'error'); return; }
+    if (!currentUser) { showToast('Please log in to message the agent.', 'error'); openModal('login-modal'); return; }
+    if (!partnerId || partnerId === 'undefined' || partnerId === 'null') { showToast('This listing has no chat profile yet. Try WhatsApp or Reserve instead.', 'error'); return; }
     // Load messages between currentUser and partner
     loadMessages(partnerId);
+    switchMessagesTab('chats');
+    loadMessageReserves();
     const modal = document.getElementById('messages-modal');
     if (modal) {
         modal.querySelector('.messages-header').textContent = `Chat with ${partnerName}`;
@@ -231,10 +270,134 @@ function openMessagesModal(partnerId, partnerName) {
     }
 }
 
+/* ── MESSAGES: CHATS + RESERVES TABS ──────────────────── */
+let msgActiveTab = 'chats';
+
+function switchMessagesTab(tab) {
+    msgActiveTab = tab === 'reserves' ? 'reserves' : 'chats';
+    document.getElementById('msg-tab-chats')?.classList.toggle('active', msgActiveTab === 'chats');
+    document.getElementById('msg-tab-reserves')?.classList.toggle('active', msgActiveTab === 'reserves');
+    const chatList = document.getElementById('messages-list');
+    const reservesList = document.getElementById('messages-reserves-list');
+    const quickReplies = document.getElementById('quick-replies');
+    const inputArea = document.querySelector('#messages-modal .messages-input-area');
+    if (chatList) chatList.hidden = msgActiveTab !== 'chats';
+    if (reservesList) reservesList.hidden = msgActiveTab !== 'reserves';
+    if (quickReplies) quickReplies.style.display = msgActiveTab === 'chats' ? '' : 'none';
+    if (inputArea) inputArea.style.display = msgActiveTab === 'chats' ? '' : 'none';
+    if (msgActiveTab === 'reserves') loadMessageReserves();
+}
+
+function reserveStatusBadge(status) {
+    const s = String(status || 'pending').toLowerCase();
+    const color = s === 'approved' ? '#16a34a' : s === 'rejected' ? '#dc2626' : s === 'withdrawn' ? '#6b7280' : '#2563eb';
+    return `<span class="badge-role" style="background:${color}1a;color:${color};border:1px solid ${color}33">${s.toUpperCase()}</span>`;
+}
+
+function reserveRowHtml(a, mine) {
+    const title = a.properties?.title || a.property_title || 'Property';
+    const city = a.properties?.city || a.city || '';
+    const other = mine ? '' : (a.applicant_name ? `<div class="text-muted" style="font-size:.75rem">From: ${a.applicant_name}</div>` : '');
+    const id = String(a.id || '').replace(/"/g, '&quot;');
+    let actions = '';
+    if (!mine && String(a.status || '').toLowerCase() === 'pending') {
+        actions = `<div style="display:flex;gap:6px;margin-top:8px">
+            <button class="btn btn-primary btn-sm" onclick="approveReserve('${id}')">Approve</button>
+            <button class="btn btn-ghost btn-sm text-danger" onclick="rejectReserve('${id}')">Decline</button>
+        </div>`;
+    } else if (mine && String(a.status || '').toLowerCase() === 'pending') {
+        actions = `<div style="margin-top:8px"><button class="btn btn-ghost btn-sm text-danger" onclick="withdrawReserve('${id}')">Withdraw</button></div>`;
+    }
+    return `<div class="dash-list-item">
+        <i class="bi bi-calendar-check-fill" style="font-size:1.5rem;color:var(--blue)"></i>
+        <div style="flex:1">
+            <strong>${title}</strong>
+            <div class="text-muted" style="font-size:.75rem">${city} • ${mine ? 'You applied' : 'Received'}</div>
+            ${other}${actions}
+        </div>
+        ${reserveStatusBadge(a.status)}
+    </div>`;
+}
+
+async function fetchReserves() {
+    const client = sb();
+    if (!client || !currentUser) return { mine: [], received: [] };
+    const [mineRes, recvRes] = await Promise.all([
+        client.from('applications').select('*, properties(title, city)').eq('applicant_id', currentUser.id),
+        client.from('applications').select('*'),
+    ]);
+    const mine = Array.isArray(mineRes?.data) ? mineRes.data : [];
+    // "received" = applications on my listings (owner side). The generic
+    // select maps to /received for non-applicant filters — keep only rows
+    // that are not mine to avoid double-listing.
+    const received = (Array.isArray(recvRes?.data) ? recvRes.data : [])
+        .filter(r => String(r.applicant_id || '') !== String(currentUser.id));
+    return { mine, received };
+}
+
+async function loadMessageReserves() {
+    const box = document.getElementById('messages-reserves-list');
+    const countEl = document.getElementById('msg-reserves-count');
+    if (!box) return;
+    if (!currentUser) { box.innerHTML = '<p class="text-muted" style="padding:12px 4px">Log in to view reserves.</p>'; return; }
+    box.innerHTML = '<p class="text-muted" style="padding:12px 4px">Loading reserves…</p>';
+    try {
+        const { mine, received } = await fetchReserves();
+        const total = mine.length + received.length;
+        if (countEl) { countEl.textContent = total; countEl.style.display = total > 0 ? 'inline-block' : 'none'; }
+        const pendingRecv = received.filter(a => String(a.status || '').toLowerCase() === 'pending');
+        const restRecv = received.filter(a => String(a.status || '').toLowerCase() !== 'pending');
+        const html = [
+            pendingRecv.length ? '<div class="sug-section-label">Needs your decision</div>' : '',
+            ...pendingRecv.map(a => reserveRowHtml(a, false)),
+            mine.length ? '<div class="sug-section-label">My requests</div>' : '',
+            ...mine.map(a => reserveRowHtml(a, true)),
+            restRecv.length ? '<div class="sug-section-label">Decided</div>' : '',
+            ...restRecv.map(a => reserveRowHtml(a, false)),
+        ].join('');
+        box.innerHTML = html || '<p class="text-muted" style="padding:12px 4px">No reserves yet. Tap Reserve Now on a listing to start one — no chat needed.</p>';
+    } catch (e) {
+        box.innerHTML = '<p class="text-danger" style="padding:12px 4px">Could not load reserves.</p>';
+    }
+}
+
+async function approveReserve(appId) {
+    const client = sb();
+    if (!client) return;
+    if (!confirm('Approve this reservation? The house becomes unavailable to others.')) return;
+    const { error } = await client.from('applications').update({ status: 'approved' }).eq('id', appId);
+    if (error) { showToast(error.message || 'Could not approve.', 'error'); return; }
+    showToast('Reservation approved — house is now reserved.', 'success');
+    loadMessageReserves();
+    syncDashboardData();
+}
+
+async function rejectReserve(appId) {
+    const client = sb();
+    if (!client) return;
+    if (!confirm('Decline this reservation request?')) return;
+    const { error } = await client.from('applications').update({ status: 'rejected' }).eq('id', appId);
+    if (error) { showToast(error.message || 'Could not decline.', 'error'); return; }
+    showToast('Reservation declined.');
+    loadMessageReserves();
+    syncDashboardData();
+}
+
+async function withdrawReserve(appId) {
+    const client = sb();
+    if (!client) return;
+    if (!confirm('Withdraw your reservation request?')) return;
+    const { error } = await client.from('applications').update({ status: 'withdrawn' }).eq('id', appId);
+    if (error) { showToast(error.message || 'Could not withdraw.', 'error'); return; }
+    showToast('Reservation withdrawn.');
+    loadMessageReserves();
+    syncDashboardData();
+}
+
 async function markMessagesAsRead(partnerId) {
     const client = sb();
     if (!client || !currentUser) return;
-    
+
     // Find conversation ID
     const { data: convs } = await client
         .from('conversations')
@@ -585,6 +748,23 @@ async function syncDashboardData() {
         appsEl.innerHTML = '<p class="text-muted">No active applications.</p>';
     }
 
+    // 4b. Reserves strip inside the Messages tab (same data, no tab switch needed)
+    try {
+        const stripEl = document.getElementById('dash-msg-reserves-list');
+        if (stripEl) {
+            const recvRes = await sb().from('applications').select('*');
+            const received = (Array.isArray(recvRes?.data) ? recvRes.data : [])
+                .filter(r => String(r.applicant_id || '') !== String(currentUser.id));
+            const pendingRecv = received.filter(a => String(a.status || '').toLowerCase() === 'pending');
+            const rows = [
+                ...pendingRecv.map(a => reserveRowHtml(a, false)),
+                ...(apps || []).slice(0, 5).map(a => reserveRowHtml(a, true)),
+                ...received.filter(a => String(a.status || '').toLowerCase() !== 'pending').slice(0, 5).map(a => reserveRowHtml(a, false)),
+            ].join('');
+            stripEl.innerHTML = rows || '<p class="text-muted">No reserves yet.</p>';
+        }
+    } catch (_) {}
+
     // 5. Fetch Notifications
     const { data: notifs } = await sb().from('notifications').select('*').eq('user_id', currentUser.id).order('created_at', { ascending: false });
     const notifEl = document.getElementById('dash-notifications-list');
@@ -825,7 +1005,12 @@ async function handleLogin(e) {
 
     if (authError) {
         console.error("Login Failure:", authError);
-        errEl.innerHTML = `⚠ ${authError.message}`;
+        const gone = authError.status === 404
+            || authError.code === 'ACCOUNT_NOT_FOUND'
+            || /doesn.?t exist|not found|no longer exists/i.test(authError.message || '');
+        errEl.innerHTML = gone
+            ? `⚠ Account doesn't exist — it may have been deleted. Please check the email or <a href="#" onclick="switchModal('login-modal','signup-modal')">sign up</a>.`
+            : `⚠ ${authError.message}`;
     } else {
         console.log("Login Success:", authData.user.id);
         closeModal('login-modal');
@@ -835,6 +1020,7 @@ async function handleLogin(e) {
         await loadUserProfile(authData.user.id);
         updateAuthUI(true);
         ensurePushSubscription().catch(() => {});
+        startHeartbeat();
         if (isAdminUser()) openDashboard();
     }
 }
@@ -962,6 +1148,8 @@ async function initListings(silent = false) {
     }
 
     filteredListings = [...allListings];
+    // Always shuffle: every load reorders so no single listing owns the top.
+    shuffleListings(filteredListings);
     updateSpotlight();
     // If not searching/filtering, just update the grid
     if (currentTypeFilter === 'all' && currentCityFilter === 'all') {
@@ -998,6 +1186,14 @@ function subscribeToProperties() {
             debouncedRefresh();
         })
         .subscribe();
+}
+
+function shuffleListings(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
 }
 
 function normalizeProperty(p) {
@@ -1401,7 +1597,10 @@ function openListingDetail(p) {
                 <div class="dscr-footer-price">${price ? '$' + Number(price).toLocaleString() : ''}</div>
             </div>
             <div class="dscr-footer-btn-row">
-                <button class="btn btn-primary" onclick="this.closest('.modal-overlay').remove();openMessagesModal('${p.owner_id}', '${(p.owner_name || 'Agent').replace(/'/g, "\\'")}')">
+                <button class="btn btn-primary" onclick="handleReserveOnline('${escapeAttr(p.id)}')">
+                    <i class="bi bi-calendar-check-fill"></i> Reserve Now
+                </button>
+                <button class="btn btn-outline-primary" onclick="this.closest('.modal-overlay').remove();openMessagesModal('${p.owner_id}', '${(p.owner_name || 'Agent').replace(/'/g, "\\'")}')">
                     <i class="bi bi-chat-dots-fill"></i> Message Agent
                 </button>
                 <button class="btn btn-success" onclick="contactViaWhatsApp('${p.owner_phone || ''}', 'Hi, I am interested in your property: ${p.title.replace(/'/g, "\\'")} on Hlala Link.');this.closest('.modal-overlay').remove();document.body.style.overflow=''">
@@ -1527,6 +1726,56 @@ async function handleApply(propId, propTitle) {
     }
 }
 
+// Online reservation WITHOUT the inbox detour: files the application
+// directly, then explains the fee + reserved-visibility rule. No chat
+// thread is opened and the user is never sent to the agent's inbox.
+async function handleReserveOnline(propId) {
+    if (!currentUser) {
+        showToast('Please log in to reserve a property.', 'error');
+        openModal('login-modal');
+        return;
+    }
+    const rec = (typeof LISTING_CACHE !== 'undefined' && LISTING_CACHE.get(String(propId))) ||
+        (filteredListings || []).find(x => String(x.id) === String(propId)) || null;
+    const title = rec?.title || 'this property';
+    if (rec && String(rec.owner_id || '') && String(rec.owner_id).toLowerCase() === String(currentUser.id).toLowerCase()) {
+        showToast('This is your own listing — no need to reserve it.', 'error');
+        return;
+    }
+    if (rec && rec.status && rec.status !== 'available') {
+        showToast('This property is no longer available (reserved or taken).', 'error');
+        return;
+    }
+    const fee = rec?.deposit_usd != null ? `$${Number(rec.deposit_usd).toLocaleString()} deposit`
+        : rec ? `$${Number(priceOf(rec) || 0).toLocaleString()}${currentPurpose === 'buy' ? ' asking' : '/mo'}` : '';
+    const ok = confirm(`Reserve "${title}"${fee ? ` (${fee})` : ''}?\n\nThis sends a reservation application directly — no chat needed. The agent approves it, and the house then becomes unavailable to other customers. Any required fee is settled with the agent (EcoCash / Paynow receipt checked on approval).`);
+    if (!ok) return;
+    const client = sb();
+    if (!client) { showToast('Reservation service unavailable. Try WhatsApp instead.', 'error'); return; }
+    const { error } = await client.from('applications').insert({
+        property_id: String(propId),
+        applicant_id: currentUser.id,
+        status: 'pending',
+    });
+    if (error) {
+        const msg = String(error.message || '');
+        if (error.code === '23505' || /already applied/i.test(msg)) {
+            showToast('You already have a pending application for this property.', 'error');
+        } else if (error.status === 409 || /not accepting|no longer available/i.test(msg)) {
+            showToast('This property is no longer accepting reservations (reserved).', 'error');
+        } else if (/own property/i.test(msg)) {
+            showToast('This is your own listing.', 'error');
+        } else {
+            showToast('Reservation sent! The agent will review it shortly.', 'success');
+        }
+        return;
+    }
+    document.querySelector('.modal-overlay.open')?.remove();
+    document.body.style.overflow = '';
+    showToast(`Reservation request sent for "${title}"! You will be notified when approved — no messages needed.`, 'success', 6000);
+    setTimeout(() => { try { openDashTab('notifications'); } catch (_) {} }, 1200);
+}
+
 async function handleEnquire(propId, propTitle) {
     if (!currentUser) {
         showToast('Please log in to send an enquiry.', 'error');
@@ -1586,7 +1835,11 @@ function filterByPriceRange(min, max) {
 }
 
 function applyListingFilters() {
-    const q = currentSearchQuery.toLowerCase();
+    // Punctuation-tolerant tokens: "CBD, HARARE" → ["cbd","harare"], so
+    // multi-word queries with commas/case match across the listing fields.
+    const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    const nq = norm(currentSearchQuery);
+    const terms = nq ? nq.split(' ') : [];
     filteredListings = allListings.filter(p => {
         const typeOK = currentTypeFilter === 'all' || p.property_type === currentTypeFilter;
         const cityOK = currentCityFilter === 'all' || (p.city && p.city.toLowerCase().includes(currentCityFilter.toLowerCase()));
@@ -1597,12 +1850,9 @@ function applyListingFilters() {
             : (purpose === 'rent' || purpose === 'both');
         
         let searchOK = true;
-        if (q) {
-            searchOK = (p.title && p.title.toLowerCase().includes(q)) ||
-                       (p.city && p.city.toLowerCase().includes(q)) ||
-                       (p.suburb && p.suburb.toLowerCase().includes(q)) ||
-                       (p.description && p.description.toLowerCase().includes(q)) ||
-                       (p.property_type && p.property_type.toLowerCase().includes(q));
+        if (terms.length) {
+            const haystack = norm([p.title, p.city, p.suburb, p.description, p.property_type].filter(Boolean).join(' '));
+            searchOK = haystack.includes(nq) || terms.every(t => haystack.includes(t));
         }
         
         return typeOK && cityOK && searchOK && purposeOK;
@@ -3121,19 +3371,28 @@ async function initAgents() {
     const { data, error } = await client.from('profiles')
         .select('*')
         .in('role', ['agent', 'landlord'])
+        .eq('approval_status', 'approved')
         .limit(20);
         
     if (data?.length > 0) {
+        const now = Date.now();
         grid.innerHTML = data.map(a => {
             const fname = a.first_name || '';
             const lname = a.last_name || '';
+            // Presence: last_seen within 5 minutes = online (green dot).
+            let online = false;
+            if (a.last_seen) {
+                const s = String(a.last_seen).replace(' ', 'T');
+                const t = Date.parse(/[zZ]|[+-]\d{2}:?\d{2}$/.test(s) ? s : s + 'Z');
+                online = isFinite(t) && now - t >= 0 && now - t <= 5 * 60 * 1000;
+            }
             const avatar = a.avatar_url
                 ? `<img src="${a.avatar_url}" alt="${(fname + ' ' + lname).trim().replace(/"/g, '&quot;')}" loading="lazy" onerror="this.remove()">`
                 : (fname.charAt(0) || '?').toUpperCase();
             const roleIcon = a.role === 'agent' ? 'bi-person-badge-fill' : 'bi-house-heart-fill';
             return `
             <div class="agent-card">
-                <div class="agent-avatar">${avatar}</div>
+                <div class="agent-avatar">${avatar}${online ? '<span class="agent-presence-dot" title="Online now"></span>' : ''}</div>
                 <div class="agent-details">
                     <h3>${fname} ${lname}</h3>
                     <p class="agent-role"><i class="bi ${roleIcon}"></i> ${capitalise(a.role)}</p>

@@ -3,7 +3,7 @@ const { randomUUID } = require("node:crypto");
 
 const pool = require("../db");
 const authenticateToken = require("../middleware/auth");
-const { pushToUser } = require("../utils/expoPush");
+const { pushToUser, pushToUserWeb } = require("../utils/expoPush");
 
 const router = express.Router();
 
@@ -12,7 +12,8 @@ const router = express.Router();
 // PUSH HELPERS (best-effort, never fail the request)
 // =====================================================
 
-// Writes the in-app Activity row AND attempts the Expo system push.
+// Writes the in-app Activity row AND attempts both system pushes
+// (Expo for phones, Web Push for desktop browsers).
 // Never throws — a failed push must never fail the request that triggered it.
 async function notifyUserBestEffort({ userId, actorId, referenceId, type, title, body, data }) {
     if (!userId) return;
@@ -38,6 +39,11 @@ async function notifyUserBestEffort({ userId, actorId, referenceId, type, title,
         await pushToUser(pool, userId, { title, body, data });
     } catch (error) {
         console.error("Expo push failed:", error?.message || error);
+    }
+    try {
+        await pushToUserWeb(pool, userId, { title, body });
+    } catch (error) {
+        console.error("Web push failed:", error?.message || error);
     }
 }
 
@@ -420,6 +426,20 @@ router.put("/:id/status", authenticateToken, async (req, res) => {
             `,
             [status, id]
         );
+
+        // An approved application holds the house: flip the listing off the
+        // market so other customers stop seeing it and new applications
+        // 409 (POST checks status <> 'available').
+        if (status === "approved" && application.property_id) {
+            try {
+                await pool.query(
+                    "UPDATE properties SET status = 'reserved', updated_at = NOW() WHERE id = $1",
+                    [application.property_id]
+                );
+            } catch (e) {
+                console.error("Reserve property on approval failed:", e?.message || e);
+            }
+        }
 
         const result = await pool.query("SELECT * FROM applications WHERE id = $1", [id]);
 

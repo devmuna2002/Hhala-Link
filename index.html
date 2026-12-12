@@ -12,7 +12,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style-15.css?v=2026.4-chatfix">
+    <link rel="stylesheet" href="style-15.css?v=2026.5-searchpop2">
     <style>
         /* Pinned Get-the-App floating button */
         #app-download-fab{position:fixed;right:16px;bottom:84px;z-index:9999;display:flex;align-items:center;gap:.5rem;background:#0A84FF;color:#fff;font-weight:700;font-size:14px;padding:.8rem 1.1rem;border-radius:999px;box-shadow:0 10px 28px rgba(10,132,255,.45);text-decoration:none;animation:fabPulse 2.4s ease-in-out infinite}
@@ -930,11 +930,18 @@
         <button class="modal-close" onclick="closeModal('messages-modal')"><i class="bi bi-x-lg"></i></button>
         <div class="messages-container">
             <div class="messages-header">Chat with Agent</div>
+            <div class="msg-tabs" role="tablist" aria-label="Chats or reserves">
+                <button type="button" class="msg-tab active" id="msg-tab-chats" onclick="switchMessagesTab('chats')">Chats</button>
+                <button type="button" class="msg-tab" id="msg-tab-reserves" onclick="switchMessagesTab('reserves')">Reserves <span class="msg-tab-count" id="msg-reserves-count" style="display:none">0</span></button>
+            </div>
             <div class="messages-list" id="messages-list">
                 <div class="messages-empty">
                     <i class="bi bi-chat-dots"></i>
                     <p>Select a contact to start chatting</p>
                 </div>
+            </div>
+            <div class="reserves-list" id="messages-reserves-list" hidden>
+                <p class="text-muted" style="padding:12px 4px">Loading reserves…</p>
             </div>
             <div class="quick-replies" id="quick-replies">
                 <button class="qr-btn" onclick="sendQuickReply('Is this still available?')">Still available?</button>
@@ -1016,6 +1023,13 @@
                 </div>
 
                 <div id="dash-tab-messages" class="dash-tab tab-no-padding">
+                    <div class="dash-reserves-strip">
+                        <div class="dash-reserves-head">
+                            <h3><i class="bi bi-calendar-check-fill"></i> Reserves</h3>
+                            <button class="btn btn-ghost btn-sm" onclick="syncDashboardData()">Refresh</button>
+                        </div>
+                        <div class="dash-list" id="dash-msg-reserves-list"><p class="text-muted">Loading reserves…</p></div>
+                    </div>
                     <div class="chat-container">
                         <aside class="chat-sidebar">
                             <div class="chat-search"><input type="text" placeholder="Search chats..."></div>

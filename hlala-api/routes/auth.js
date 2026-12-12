@@ -23,7 +23,9 @@ router.post("/register", async (req, res) => {
             phone_number,
             role,
             city,
-            vehicle_details
+            business_name,
+            vehicle_details,
+            verification_answers
         } = req.body;
 
         if (!email || !password || !first_name) {
@@ -60,11 +62,16 @@ router.post("/register", async (req, res) => {
 
         // Create user
         const profileId = randomUUID();
+        // Agent screening answers ride along as a JSON object; anything else
+        // is ignored (never a raw string — the column is JSON).
+        const screeningJson = verification_answers && typeof verification_answers === "object" && !Array.isArray(verification_answers)
+            ? JSON.stringify(verification_answers)
+            : null;
         await pool.query(
             `
             INSERT INTO profiles
-            (id, email, password_hash, full_name, phone, first_name, last_name, phone_number, role, city, vehicle_details, vehicle_photos, approval_status)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            (id, email, password_hash, full_name, phone, first_name, last_name, phone_number, role, city, business_name, vehicle_details, vehicle_photos, verification_answers, approval_status)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
             `,
             [
                 profileId,
@@ -77,14 +84,16 @@ router.post("/register", async (req, res) => {
                 phone_number || null,
                 normalizedRole,
                 city || "Harare",
+                typeof business_name === "string" && business_name.trim() ? business_name.trim().slice(0, 255) : null,
                 JSON.stringify(vehicle_details || null),
                 JSON.stringify([]),
+                screeningJson,
                 ["agent", "mover"].includes(normalizedRole) ? "pending" : "approved"
             ]
         );
 
         const result = await pool.query(
-            `SELECT id, email, full_name, phone, first_name, last_name, phone_number, role, city, vehicle_details, approval_status, created_at
+            `SELECT id, email, full_name, phone, first_name, last_name, phone_number, role, city, business_name, vehicle_details, verification_answers, approval_status, created_at
              FROM profiles WHERE email = $1`,
             [normalizedEmail]
         );
@@ -138,9 +147,14 @@ router.post("/login", async (req, res) => {
         );
 
         if (result.rows.length === 0) {
-            return res.status(401).json({
+            // Unknown email (never registered, or the account was deleted):
+            // say so distinctly so a deleted account isn't mistaken for a
+            // wrong password. Email existence is already revealed by
+            // register ("already exists"), so this leaks nothing new.
+            return res.status(404).json({
                 success: false,
-                message: "Invalid email or password"
+                code: "ACCOUNT_NOT_FOUND",
+                message: "Account doesn't exist"
             });
         }
 

@@ -9,7 +9,7 @@ const router = express.Router();
 
 const tableQueries = {
     profiles: `SELECT id, email, full_name, first_name, last_name, phone, phone_number, role,
-        city, business_name, vehicle_details, vehicle_photos, approval_status, is_approved,
+        city, business_name, vehicle_details, vehicle_photos, verification_answers, approval_status, is_approved,
         approved_at, avatar_url, bio, push_token, id_verified, is_active, followers_count,
         average_rating, review_count, last_seen, created_at, updated_at
         FROM profiles ORDER BY created_at DESC LIMIT 1000`,

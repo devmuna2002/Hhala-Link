@@ -3,13 +3,13 @@ const { randomUUID } = require("node:crypto");
 
 const pool = require("../db");
 const authenticateToken = require("../middleware/auth");
-const { pushToUser, fanOutAdminPush } = require("../utils/expoPush");
+const { pushToUser, fanOutAdminPush, fanOutWebPush, extractWebSubscription, deliverWebJobs } = require("../utils/expoPush");
 
 const router = express.Router();
 
 const tableQueries = {
     profiles: `SELECT id, email, full_name, first_name, last_name, phone, phone_number, role,
-        city, business_name, vehicle_details, vehicle_photos, approval_status, is_approved,
+        city, business_name, vehicle_details, vehicle_photos, verification_answers, approval_status, is_approved,
         approved_at, avatar_url, bio, push_token, id_verified, is_active, followers_count,
         average_rating, review_count, last_seen, created_at, updated_at
         FROM profiles ORDER BY created_at DESC LIMIT 1000`,
@@ -162,10 +162,12 @@ router.post("/data/notifications", async (req, res) => {
         }
         // Every admin notification row also goes out as a system push, so it
         // arrives with the app closed — not just in the Activity inbox.
+        // Expo (phones) + Web Push (desktop browsers) are both fanned out.
         // Best-effort: push failures never fail the request.
-        let push = { attempted: 0, accepted: 0 };
+        let push = { attempted: 0, accepted: 0, web: { attempted: 0, delivered: 0, failed: 0 } };
         try {
             push = await fanOutAdminPush(pool, inserted);
+            push.web = await fanOutWebPush(pool, inserted).catch(() => ({ attempted: 0, delivered: 0, failed: 0 }));
         } catch (pushError) {
             console.error("Admin notification push failed:", pushError?.message || pushError);
         }
@@ -278,8 +280,22 @@ router.post("/broadcast-push", async (req, res) => {
             return null;
         };
         const tokens = [...new Set((rows.rows || []).map((r) => toExpo(r.push_token)).filter(Boolean))];
-        if (!tokens.length) {
-            return res.json({ success: true, attempted: 0, accepted: 0, errors: ["No recipients have an Expo push token saved."] });
+        // Desktop browsers never hold Expo tokens — same rows carry Web Push
+        // subscriptions (raw or merged {"expo","web"}), deduped by endpoint.
+        const seenEndpoints = new Set();
+        const webJobs = [];
+        for (const r of rows.rows || []) {
+            const sub = extractWebSubscription(r.push_token);
+            if (!sub || seenEndpoints.has(sub.endpoint)) continue;
+            seenEndpoints.add(sub.endpoint);
+            webJobs.push({
+                sub,
+                payload: { title: title.slice(0, 120), body: body.slice(0, 240), url: "/" },
+            });
+        }
+        const web = await deliverWebJobs(webJobs);
+        if (!tokens.length && !webJobs.length) {
+            return res.json({ success: true, attempted: 0, accepted: 0, errors: ["No recipients have a push subscription saved (Expo token or browser push)."], web });
         }
         let accepted = 0;
         const errors = new Set();
@@ -321,7 +337,7 @@ router.post("/broadcast-push", async (req, res) => {
                 errors.add(e && e.name === "AbortError" ? "Expo push timed out" : (e && e.message) || "Push request failed");
             }
         }
-        res.json({ success: true, attempted: tokens.length, accepted, errors: [...errors].slice(0, 3) });
+        res.json({ success: true, attempted: tokens.length, accepted, errors: [...errors].slice(0, 3), web });
     } catch (error) {
         console.error("Broadcast push error:", error);
         res.status(500).json({ success: false, message: "Broadcast push failed" });

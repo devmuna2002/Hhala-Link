@@ -10,9 +10,13 @@ const router = express.Router();
 
 // New listings notify EVERYONE (all roles, including admins) — inbox row +
 // real push. Fire-and-forget: never throws, never blocks the response.
+// Only truly-visible listings fan out: pending/inactive/advert rows stay
+// silent so users never get a "new listing" alert for a home the feed hides.
 async function notifyAllOfListing({ property }) {
     try {
         if (!property?.id || !property?.owner_id) return;
+        if (property.status && property.status !== 'available') return;
+        if ((property.listing_purpose || '').toLowerCase() === 'advert') return;
         const users = await pool.query(
             "SELECT id, push_token FROM profiles WHERE id <> $1 LIMIT 2000",
             [property.owner_id]

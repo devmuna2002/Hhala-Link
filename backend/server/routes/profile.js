@@ -26,11 +26,13 @@ router.get("/", optionalAuthenticateToken, async (req, res) => {
             : `id, COALESCE(NULLIF(full_name, ''), TRIM(CONCAT(first_name, ' ', last_name))) AS full_name,
                first_name, last_name, role, avatar_url, bio, city, id_verified,
                     followers_count, average_rating, review_count, business_name,
-                    vehicle_details, vehicle_photos, approval_status, created_at`;
+                    vehicle_details, vehicle_photos, approval_status, last_seen, created_at`;
         
 const result = await pool.query(
-            `SELECT ${columns} FROM profiles ORDER BY created_at DESC LIMIT $1`,
-            [Math.min(limit, req.user?.role === "admin" ? 1000 : 500)]
+            `SELECT ${columns} FROM profiles
+             WHERE ($1 = TRUE OR role NOT IN ('agent', 'mover') OR approval_status = 'approved' OR id = $2)
+             ORDER BY created_at DESC LIMIT $3`,
+            [req.user?.role === "admin", req.user?.userId || null, Math.min(limit, req.user?.role === "admin" ? 1000 : 500)]
         );
 
         res.json({ success: true, profiles: result.rows });
@@ -111,7 +113,7 @@ router.get("/:id", optionalAuthenticateToken, async (req, res) => {
         const result = await pool.query(
             `SELECT
                 id, full_name, first_name, last_name, role, business_name, vehicle_details,
-                avatar_url, bio, city, id_verified, is_active,
+                avatar_url, bio, city, id_verified, is_active, approval_status, last_seen,
                 followers_count, average_rating, review_count, created_at,
                 ${req.user ? "email, phone, phone_number," : ""}
                 TRIM(CONCAT(first_name, ' ', last_name)) AS full_name
@@ -121,6 +123,16 @@ router.get("/:id", optionalAuthenticateToken, async (req, res) => {
         );
 
         if (result.rows.length === 0) {
+            return res.status(404).json({ success: false, message: "Profile not found" });
+        }
+
+        // Draft until approved: pending/rejected agents & movers are visible
+        // only to themselves and admins — everyone else gets a 404.
+        const prof = result.rows[0];
+        const profRole = String(prof.role || '').toLowerCase();
+        const isSelf = req.user && String(req.user.userId || '').toLowerCase() === String(id).toLowerCase();
+        const isAdmin = req.user?.role === "admin";
+        if ((profRole === "agent" || profRole === "mover") && prof.approval_status !== "approved" && !isSelf && !isAdmin) {
             return res.status(404).json({ success: false, message: "Profile not found" });
         }
 
@@ -159,9 +171,22 @@ router.put("/me", authenticateToken, async (req, res) => {
             business_name,
             vehicle_details,
             vehicle_photos,
+            verification_answers,
             role
         } = req.body;
         const hasPushToken = Object.prototype.hasOwnProperty.call(req.body, "push_token");
+        // Agent screening answers: JSON object only (reviewed by admins).
+        let screeningJson = null;
+        if (verification_answers != null) {
+            if (typeof verification_answers === "object" && !Array.isArray(verification_answers)) {
+                screeningJson = JSON.stringify(verification_answers);
+            } else if (typeof verification_answers === "string" && verification_answers.trim()) {
+                try {
+                    JSON.parse(verification_answers);
+                    screeningJson = verification_answers;
+                } catch (_) {}
+            }
+        }
         // Self-service role switching (agent/mover/tenant/landlord). Admin
         // can never be self-granted — use the dashboard for that.
         const nextRole = ["tenant", "agent", "mover"].includes(role) ? role : null;
@@ -197,12 +222,13 @@ router.put("/me", authenticateToken, async (req, res) => {
                 business_name = COALESCE($9, business_name),
                 vehicle_details = COALESCE($10, vehicle_details),
                 vehicle_photos = COALESCE($11, vehicle_photos),
+                verification_answers = COALESCE($14, verification_answers),
                 role = COALESCE($13, role),
                 updated_at   = NOW()
             WHERE id = $8`,
             [first_name, last_name, phone_number, bio, city, avatar_url, push_token, req.user.userId,
                 business_name, vehicle_details == null ? null : JSON.stringify(vehicle_details),
-                vehicle_photos == null ? null : JSON.stringify(vehicle_photos), hasPushToken, nextRole]
+                vehicle_photos == null ? null : JSON.stringify(vehicle_photos), hasPushToken, nextRole, screeningJson]
         );
         // Token steal: Expo tokens are device-scoped. When this device's
         // token is saved here, detach it from any OTHER profile still
@@ -255,7 +281,7 @@ router.put("/me", authenticateToken, async (req, res) => {
         const result = await pool.query(
             `SELECT id, email, full_name, phone, first_name, last_name, phone_number, role,
                     avatar_url, bio, city, push_token, id_verified, is_active,
-                    business_name, vehicle_details, vehicle_photos, approval_status,
+                    business_name, vehicle_details, vehicle_photos, verification_answers, approval_status,
                     followers_count, average_rating, review_count, created_at, updated_at
              FROM profiles WHERE id = $1`,
             [req.user.userId]
@@ -277,6 +303,28 @@ router.put("/me", authenticateToken, async (req, res) => {
         }
         console.error("Update profile error:", error);
         res.status(500).json({ success: false, message: "Failed to update profile" });
+    }
+});
+
+
+// ============================================================
+// PRESENCE HEARTBEAT — marks the caller online (last_seen = NOW()).
+// Throttled server-side to one write per 2 minutes so clients can call
+// it on foreground + every minute without hammering the database.
+// Presence rule (clients): last_seen within 5 minutes = online.
+// ============================================================
+
+router.post("/me/heartbeat", authenticateToken, async (req, res) => {
+    try {
+        await pool.query(
+            `UPDATE profiles SET last_seen = NOW() WHERE id = $1
+             AND (last_seen IS NULL OR last_seen < NOW() - INTERVAL 2 MINUTE)`,
+            [req.user.userId]
+        );
+        res.json({ success: true });
+    } catch (error) {
+        console.error("Heartbeat error:", error);
+        res.status(500).json({ success: false, message: "Heartbeat failed" });
     }
 });
 

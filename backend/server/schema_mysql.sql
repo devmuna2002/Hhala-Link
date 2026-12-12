@@ -10,6 +10,9 @@ CREATE TABLE IF NOT EXISTS profiles (
     phone_number VARCHAR(64),
     phone VARCHAR(64),
     business_name VARCHAR(255),
+    -- Agent screening answers (verification questions reviewed by admins).
+    -- JSON object, e.g. {"years_experience":"3","license_number":"...","areas_covered":"...","intro":"..."}.
+    verification_answers JSON NULL,
     vehicle_details JSON,
     vehicle_photos JSON NOT NULL,
     approval_status VARCHAR(32) NOT NULL DEFAULT 'approved',

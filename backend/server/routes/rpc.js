@@ -81,6 +81,17 @@ const handlers = {
         return { ok: true, views: result.rows[0] ? result.rows[0].views : 0 };
     },
 
+    // Presence heartbeat (web + mobile): marks the caller online.
+    // Same 2-minute server-side throttle as POST /profiles/me/heartbeat.
+    async heartbeat(req) {
+        await pool.query(
+            `UPDATE profiles SET last_seen = NOW() WHERE id = $1
+             AND (last_seen IS NULL OR last_seen < NOW() - INTERVAL 2 MINUTE)`,
+            [req.user.userId]
+        );
+        return { ok: true };
+    },
+
     // Booking creation used by the mover booking form. The caller resolves a
     // real movers.id first; the mover must exist and not belong to the caller.
     async create_mover_booking(req) {

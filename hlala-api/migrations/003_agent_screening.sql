@@ -1,0 +1,13 @@
+-- 003_agent_screening.sql — agent verification questionnaire storage.
+--
+-- The API creates this column automatically at boot (see server.js
+-- ensureVerificationAnswersColumn), so this file is only needed for manual
+-- application via phpMyAdmin / cPanel Database Wizard. Safe to run twice on
+-- MariaDB (IF NOT EXISTS); on plain MySQL, check first:
+--   SELECT COUNT(*) FROM information_schema.COLUMNS
+--   WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'profiles'
+--     AND COLUMN_NAME = 'verification_answers';
+--
+-- JSON object, e.g.:
+--   {"years_experience":"3","license_number":"REB-1234","areas_covered":"Borrowdale, Avondale","intro":"..."}
+ALTER TABLE profiles ADD COLUMN verification_answers JSON NULL;

@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hlala Link — Plug Style Home</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+<style>
+:root{
+  --brand:#1e3a8a;        /* Hlala Link dark brand (blue) */
+  --brand-2:#2563eb;
+  --accent:#f59e0b;
+  --highlight:#facc15;
+  --bg:#f4f6fb;
+  --card:#ffffff;
+  --text:#0f172a;
+  --muted:#64748b;
+  --border:#e5eaf2;
+  --radius:18px;
+  --radius-lg:24px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{font-family:'Inter',system-ui,sans-serif;background:#0b1220;color:var(--text);-webkit-font-smoothing:antialiased}
+body{display:flex;justify-content:center;padding:24px 0;min-height:100vh}
+
+/* Phone frame */
+.phone{width:390px;max-width:100%;background:var(--bg);border-radius:40px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.45);position:relative;border:10px solid #111}
+.phone-inner{height:820px;overflow-y:auto;overflow-x:hidden;position:relative;padding-bottom:90px}
+.phone-inner::-webkit-scrollbar{display:none}
+
+/* Header */
+.topbar{position:sticky;top:0;z-index:20;background:var(--bg);padding:14px 18px 10px;display:flex;align-items:center;justify-content:space-between}
+.topbar .logo{display:flex;align-items:center;gap:8px;font-weight:800;font-size:17px;color:var(--brand)}
+.topbar .logo-mark{width:30px;height:30px;border-radius:9px;background:var(--brand);color:#fff;display:flex;align-items:center;justify-content:center;font-size:15px}
+.topbar .actions{display:flex;gap:8px}
+.topbar .iconbtn{width:36px;height:36px;border-radius:12px;background:#fff;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(15,23,42,.06);color:var(--text)}
+
+/* Hero */
+.hero{background:linear-gradient(160deg,var(--brand) 0%,#0f2a6b 100%);color:#fff;padding:22px 18px 26px;border-radius:0 0 28px 28px;margin-bottom:16px}
+.hero .tag{display:inline-flex;align-items:center;gap:6px;background:rgba(250,204,21,.18);color:var(--highlight);font-size:11px;font-weight:700;padding:6px 12px;border-radius:999px;letter-spacing:.4px;text-transform:uppercase}
+.hero h1{font-size:26px;line-height:1.15;font-weight:800;margin-top:12px;letter-spacing:-.3px}
+.hero p{font-size:13px;opacity:.85;margin-top:8px;line-height:1.5}
+.hero .meta{display:flex;gap:14px;margin-top:14px;font-size:12px;opacity:.9}
+.hero .meta span{display:flex;align-items:center;gap:4px}
+
+/* Carousel */
+.carousel-wrap{padding:0 0 6px}
+.carousel{display:flex;gap:12px;overflow-x:auto;padding:8px 18px 14px;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch}
+.carousel::-webkit-scrollbar{display:none}
+.card{min-width:78%;background:var(--card);border-radius:var(--radius-lg);box-shadow:0 8px 24px rgba(15,23,42,.10);scroll-snap-align:center;padding:12px;flex-shrink:0;position:relative}
+.card .img{height:170px;border-radius:16px;background:#eef2f7;overflow:hidden;position:relative}
+.card .img img{width:100%;height:100%;object-fit:cover}
+.card .badge{position:absolute;top:10px;left:10px;background:var(--highlight);color:#111;font-weight:800;font-size:11px;padding:5px 9px;border-radius:999px}
+.card .brand{font-size:11px;color:var(--muted);font-weight:600;margin-top:10px;text-transform:uppercase;letter-spacing:.4px}
+.card .title{font-size:15px;font-weight:700;margin-top:2px;color:var(--text)}
+.card .rating{display:flex;align-items:center;gap:4px;margin-top:6px;font-size:12px;color:var(--muted)}
+.card .rating .stars{color:#f59e0b;font-weight:700}
+.card .price-row{display:flex;align-items:baseline;gap:8px;margin-top:8px}
+.card .price{font-size:20px;font-weight:800;color:var(--brand)}
+.card .old{font-size:13px;color:var(--muted);text-decoration:line-through}
+.card .dots{display:flex;justify-content:center;gap:6px;margin-top:10px}
+.card .dots span{width:7px;height:7px;border-radius:50%;background:#d6dae3}
+.card .dots span.active{background:var(--brand);width:18px;border-radius:4px}
+.dots-global{display:flex;justify-content:center;gap:6px;padding:4px 0 12px}
+.dots-global span{width:7px;height:7px;border-radius:50%;background:#c9ced8}
+.dots-global span.active{background:var(--brand);width:18px;border-radius:4px}
+
+/* Main button */
+.main-btn{margin:6px 18px 18px;background:var(--brand);color:#fff;border:none;border-radius:16px;padding:15px;font-size:15px;font-weight:700;width:calc(100% - 36px);box-shadow:0 8px 20px rgba(30,58,138,.35);display:flex;align-items:center;justify-content:center;gap:8px}
+
+/* Section */
+.section{padding:18px 18px 8px}
+.section .overline{font-size:11px;font-weight:700;color:var(--brand-2);text-transform:uppercase;letter-spacing:.6px}
+.section h2{font-size:20px;font-weight:800;margin-top:4px;letter-spacing:-.2px}
+.section .desc{font-size:13px;color:var(--muted);margin-top:6px;line-height:1.5}
+
+/* Sell section */
+.sell-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.sell-big{grid-column:1 / -1;background:linear-gradient(160deg,var(--brand) 0%,#0f2a6b 100%);color:#fff;border-radius:var(--radius-lg);padding:18px;min-height:150px;display:flex;flex-direction:column;justify-content:space-between}
+.sell-big h3{font-size:18px;font-weight:800;line-height:1.2}
+.sell-big p{font-size:12px;opacity:.85;margin-top:6px}
+.sell-big button{align-self:flex-start;background:var(--highlight);color:#111;font-weight:700;font-size:13px;padding:9px 14px;border-radius:12px;border:none;margin-top:12px}
+.sell-small{background:var(--card);border-radius:var(--radius);padding:14px;box-shadow:0 4px 14px rgba(15,23,42,.06);display:flex;flex-direction:column;gap:8px}
+.sell-small .ico{width:38px;height:38px;border-radius:12px;background:#eef2ff;color:var(--brand);display:flex;align-items:center;justify-content:center;font-size:18px}
+.sell-small h4{font-size:13px;font-weight:700}
+.sell-small p{font-size:11px;color:var(--muted);line-height:1.4}
+.strip{margin:12px 18px 0;background:#fff;border-radius:14px;padding:12px 14px;display:flex;align-items:center;justify-content:space-between;box-shadow:0 4px 14px rgba(15,23,42,.06)}
+.strip .left{display:flex;align-items:center;gap:10px}
+.strip .left .ico{width:34px;height:34px;border-radius:10px;background:#eef2ff;color:var(--brand);display:flex;align-items:center;justify-content:center}
+.strip h4{font-size:13px;font-weight:700}
+.strip p{font-size:11px;color:var(--muted)}
+.strip .arrow{color:var(--brand);font-size:18px}
+
+/* Category grid (shop) */
+.cat-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.cat-tile{position:relative;border-radius:16px;overflow:hidden;background:#fff;box-shadow:0 4px 14px rgba(15,23,42,.06)}
+.cat-tile img{width:100%;height:100%;object-fit:cover;display:block}
+.cat-tile .overlay{position:absolute;inset:0;background:linear-gradient(180deg,transparent 40%,rgba(15,23,42,.75))}
+.cat-tile .info{position:absolute;left:10px;bottom:10px;color:#fff}
+.cat-tile .info h4{font-size:13px;font-weight:700}
+.cat-tile .info p{font-size:11px;opacity:.9}
+.cat-tile.small{height:120px}
+.cat-tile.wide{grid-column:1/-1;height:140px}
+.cat-tile.tall{grid-row:span 2;height:250px}
+/* mixed layout override */
+.cat-mixed{display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:110px;gap:10px;margin-top:14px}
+.cat-mixed .t1{grid-column:1;grid-row:1}
+.cat-mixed .t2{grid-column:2;grid-row:1}
+.cat-mixed .wide{grid-column:1/-1;grid-row:2;height:130px}
+.cat-mixed .t3{grid-column:1;grid-row:3}
+.cat-mixed .t4{grid-column:2;grid-row:3}
+.cat-mixed .tall{grid-column:1/-1;grid-row:4;height:150px}
+
+/* Why / trust */
+.why-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.why-card{background:var(--card);border-radius:var(--radius);padding:12px;box-shadow:0 4px 14px rgba(15,23,42,.06);overflow:hidden}
+.why-card.photo{padding:0;position:relative;height:150px}
+.why-card.photo img{width:100%;height:100%;object-fit:cover}
+.why-card.photo .cap{position:absolute;left:12px;bottom:12px;color:#fff;font-weight:700;font-size:13px;text-shadow:0 2px 6px rgba(0,0,0,.5)}
+.why-card.dark{background:linear-gradient(160deg,var(--brand) 0%,#0f2a6b 100%);color:#fff}
+.why-card.dark .big{font-size:26px;font-weight:900}
+.why-card.dark .sub{font-size:11px;opacity:.85;margin-top:2px}
+.why-card.dark .stars{color:var(--highlight);font-size:14px;margin-bottom:4px}
+.why-card.pale{background:#eef2ff}
+.why-card.pale .big{font-size:22px;font-weight:900;color:var(--brand)}
+.why-card.pale .sub{font-size:11px;color:var(--muted);margin-top:2px}
+.why-card.wide{grid-column:1/-1;position:relative;height:130px;padding:0}
+.why-card.wide img{width:100%;height:100%;object-fit:cover}
+.why-card.wide .cap{position:absolute;left:14px;bottom:14px;color:#fff;font-weight:700;font-size:14px;text-shadow:0 2px 6px rgba(0,0,0,.5)}
+
+/* Reviews */
+.reviews{background:var(--card);border-radius:var(--radius-lg);padding:16px;margin-top:14px;box-shadow:0 4px 14px rgba(15,23,42,.06)}
+.reviews .head{display:flex;align-items:center;gap:12px}
+.reviews .score{font-size:34px;font-weight:900;color:var(--brand)}
+.reviews .stars{color:#f59e0b;font-size:16px}
+.reviews .count{font-size:11px;color:var(--muted)}
+.reviews .bars{margin-top:12px;display:flex;flex-direction:column;gap:6px}
+.bar-row{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted)}
+.bar-row .track{flex:1;height:6px;background:#eef2f7;border-radius:4px;overflow:hidden}
+.bar-row .fill{height:100%;background:var(--brand);border-radius:4px}
+
+/* Community */
+.comm-scroll{display:flex;gap:10px;overflow-x:auto;padding:12px 18px 6px}
+.comm-scroll::-webkit-scrollbar{display:none}
+.comm-thumb{min-width:150px;height:100px;border-radius:14px;position:relative;overflow:hidden;flex-shrink:0;background:#111}
+.comm-thumb img{width:100%;height:100%;object-fit:cover;opacity:.85}
+.comm-thumb .play{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
+.comm-thumb .play span{width:38px;height:38px;border-radius:50%;background:rgba(255,255,255,.9);display:flex;align-items:center;justify-content:center;color:var(--brand);font-size:16px}
+.comm-thumb .cap{position:absolute;left:8px;bottom:8px;color:#fff;font-size:11px;font-weight:600;text-shadow:0 1px 4px rgba(0,0,0,.6)}
+
+/* Bottom nav */
+.bottomnav{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);width:230px;height:58px;background:#111;border-radius:999px;display:flex;align-items:center;justify-content:space-around;padding:0 8px;box-shadow:0 12px 30px rgba(0,0,0,.35);z-index:30}
+.bottomnav .tab{display:flex;flex-direction:column;align-items:center;gap:2px;color:rgba(255,255,255,.55);font-size:10px;font-weight:600}
+.bottomnav .tab.active{color:#fff}
+.bottomnav .tab .ic{font-size:20px}
+.bottomnav .tab .dot{width:4px;height:4px;border-radius:2px;background:#fff;margin-top:2px}
+
+/* footer small */
+.foot{padding:18px;text-align:center;font-size:11px;color:var(--muted)}
+
+/* inside phone fixed bottom nav adjust */
+.phone .bottomnav{position:absolute;bottom:14px;left:50%;transform:translateX(-50%)}
+</style>
+</head>
+<body>
+<div class="phone">
+  <div class="phone-inner">
+
+    <!-- Header -->
+    <div class="topbar">
+      <div class="logo"><span class="logo-mark"><i class="bi bi-house-heart-fill" style="font-style:normal">H</i></span>Hlala Link</div>
+      <div class="actions">
+        <div class="iconbtn"><i style="font-style:normal">🔍</i></div>
+        <div class="iconbtn"><i style="font-style:normal">🔔</i></div>
+      </div>
+    </div>
+
+    <!-- 1. Hero -->
+    <div class="hero">
+      <span class="tag">★ Property of the Week</span>
+      <h1>Up to 15% off your first month's rent on selected listings</h1>
+      <p>Hand-picked rentals across Harare, Bulawayo and Mutare — verified and ready to move in.</p>
+      <div class="meta">
+        <span>🏠 1,200+ listings</span>
+        <span>⭐ 4.8 rated</span>
+        <span>🇿🇼 Nationwide</span>
+      </div>
+    </div>
+
+    <!-- Carousel -->
+    <div class="carousel-wrap">
+      <div class="carousel">
+        <div class="card">
+          <div class="img"><img src="https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&w=600&q=70" alt=""><span class="badge">-15%</span></div>
+          <div class="brand">Hlala Verified</div>
+          <div class="title">Modern 2-Bed Apartment, Borrowdale</div>
+          <div class="rating"><span class="stars">★★★★★</span> 4.9 · 128 reviews</div>
+          <div class="price-row"><span class="price">$425/mo</span><span class="old">$500/mo</span></div>
+          <div class="dots"><span class="active"></span><span></span><span></span></div>
+        </div>
+        <div class="card">
+          <div class="img"><img src="https://images.unsplash.com/photo-1580587771525-78b9dba3b914?auto=format&fit=crop&w=600&q=70" alt=""><span class="badge">-10%</span></div>
+          <div class="brand">Hlala Verified</div>
+          <div class="title">Family House, 4 Beds, Avondale</div>
+          <div class="rating"><span class="stars">★★★★☆</span> 4.7 · 86 reviews</div>
+          <div class="price-row"><span class="price">$720/mo</span><span class="old">$800/mo</span></div>
+          <div class="dots"><span></span><span class="active"></span><span></span></div>
+        </div>
+        <div class="card">
+          <div class="img"><img src="https://images.unsplash.com/photo-1522708323590-d24dbb6b0267?auto=format&fit=crop&w=600&q=70" alt=""><span class="badge">NEW</span></div>
+          <div class="brand">Hlala Verified</div>
+          <div class="title">Cozy Studio, CBD Harare</div>
+          <div class="rating"><span class="stars">★★★★★</span> 5.0 · 42 reviews</div>
+          <div class="price-row"><span class="price">$230/mo</span><span class="old">$260/mo</span></div>
+          <div class="dots"><span></span><span></span><span class="active"></span></div>
+        </div>
+      </div>
+      <div class="dots-global"><span class="active"></span><span></span><span></span><span></span></div>
+    </div>
+
+    <button class="main-btn">Browse All Properties →</button>
+
+    <!-- 2. List your property -->
+    <div class="section">
+      <p class="overline">For landlords & agents</p>
+      <h2>List your property</h2>
+      <p class="desc">Reach thousands of tenants across Zimbabwe in minutes. No hidden fees, no middlemen.</p>
+      <div class="sell-grid">
+        <div class="sell-big">
+          <div>
+            <h3>What's your property worth?</h3>
+            <p>Get a free rental estimate based on your suburb, size and amenities.</p>
+          </div>
+          <button>Get my estimate</button>
+        </div>
+        <div class="sell-small">
+          <div class="ico">⚡</div>
+          <h4>List in minutes</h4>
+          <p>Add photos, price and details. Live after a quick review.</p>
+        </div>
+        <div class="sell-small">
+          <div class="ico">💬</div>
+          <h4>Get tenants fast</h4>
+          <p>Chat directly with verified applicants and close deals.</p>
+        </div>
+      </div>
+    </div>
+    <div class="strip">
+      <div class="left">
+        <div class="ico">🏘️</div>
+        <div><h4>Not just houses</h4><p>Apartments, cottages, studios, rooms & more</p></div>
+      </div>
+      <span class="arrow">›</span>
+    </div>
+
+    <!-- 3. Shop / category grid -->
+    <div class="section">
+      <p class="overline">Browse</p>
+      <h2>Find a place that fits</h2>
+      <p class="desc">Explore by property type with clear "From" pricing.</p>
+      <div class="cat-mixed">
+        <div class="cat-tile small t1"><img src="https://images.unsplash.com/photo-1545324418-cc1a3fa10c00?auto=format&fit=crop&w=400&q=70" alt=""><div class="overlay"></div><div class="info"><h4>Apartments</h4><p>From $230/mo</p></div></div>
+        <div class="cat-tile small t2"><img src="https://images.unsplash.com/photo-1580587771525-78b9dba3b914?auto=format&fit=crop&w=400&q=70" alt=""><div class="overlay"></div><div class="info"><h4>Houses</h4><p>From $400/mo</p></div></div>
+        <div class="cat-tile wide"><img src="https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&w=800&q=70" alt=""><div class="overlay"></div><div class="info"><h4>Family Homes</h4><p>From $600/mo</p></div></div>
+        <div class="cat-tile small t3"><img src="https://images.unsplash.com/photo-1449158743715-0a90ebb6d2d8?auto=format&fit=crop&w=400&q=70" alt=""><div class="overlay"></div><div class="info"><h4>Cottages</h4><p>From $320/mo</p></div></div>
+        <div class="cat-tile small t4"><img src="https://images.unsplash.com/photo-1522708323590-d24dbb6b0267?auto=format&fit=crop&w=400&q=70" alt=""><div class="overlay"></div><div class="info"><h4>Studios</h4><p>From $180/mo</p></div></div>
+        <div class="cat-tile tall"><img src="https://images.unsplash.com/photo-1560518883-ce09059eeffa?auto=format&fit=crop&w=800&q=70" alt=""><div class="overlay"></div><div class="info"><h4>Rooms & Shared</h4><p>From $90/mo</p></div></div>
+      </div>
+    </div>
+
+    <!-- 4. Why Hlala Link -->
+    <div class="section">
+      <p class="overline">Trust</p>
+      <h2>Why Hlala Link</h2>
+      <div class="why-grid">
+        <div class="why-card photo">
+          <img src="https://images.unsplash.com/photo-1560518883-ce09059eeffa?auto=format&fit=crop&w=400&q=70" alt="">
+          <div class="cap">Verified landlords, zero surprises</div>
+        </div>
+        <div class="why-card dark">
+          <div class="stars">★★★★★</div>
+          <div class="big">4.8</div>
+          <div class="sub">from 2,300+ reviews</div>
+        </div>
+        <div class="why-card pale">
+          <div class="big">6 cities</div>
+          <div class="sub">served nationwide</div>
+        </div>
+        <div class="why-card wide">
+          <img src="https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=800&q=70" alt="">
+          <div class="cap">1,200+ verified listings kept affordable & accessible</div>
+        </div>
+      </div>
+      <div class="reviews">
+        <div class="head">
+          <div class="score">4.8</div>
+          <div>
+            <div class="stars">★★★★★</div>
+            <div class="count">2,340 reviews</div>
+          </div>
+        </div>
+        <div class="bars">
+          <div class="bar-row"><span>5★</span><div class="track"><div class="fill" style="width:78%"></div></div><span>78%</span></div>
+          <div class="bar-row"><span>4★</span><div class="track"><div class="fill" style="width:14%"></div></div><span>14%</span></div>
+          <div class="bar-row"><span>3★</span><div class="track"><div class="fill" style="width:5%"></div></div><span>5%</span></div>
+          <div class="bar-row"><span>2★</span><div class="track"><div class="fill" style="width:2%"></div></div><span>2%</span></div>
+          <div class="bar-row"><span>1★</span><div class="track"><div class="fill" style="width:1%"></div></div><span>1%</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 5. Community -->
+    <div class="section">
+      <p class="overline">Community</p>
+      <h2>Our Community = 50,000+ Strong</h2>
+      <p class="desc">Real tenants, real landlords, real stories from across Zimbabwe.</p>
+    </div>
+    <div class="comm-scroll">
+      <div class="comm-thumb"><img src="https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&w=400&q=70" alt=""><div class="play"><span>▶</span></div><div class="cap">Moving day vlog</div></div>
+      <div class="comm-thumb"><img src="https://images.unsplash.com/photo-1580587771525-78b9dba3b914?auto=format&fit=crop&w=400&q=70" alt=""><div class="play"><span>▶</span></div><div class="cap">Tenant story</div></div>
+      <div class="comm-thumb"><img src="https://images.unsplash.com/photo-1522708323590-d24dbb6b0267?auto=format&fit=crop&w=400&q=70" alt=""><div class="play"><span>▶</span></div><div class="cap">Landlord tips</div></div>
+      <div class="comm-thumb"><img src="https://images.unsplash.com/photo-1560518883-ce09059eeffa?auto=format&fit=crop&w=400&q=70" alt=""><div class="play"><span>▶</span></div><div class="cap">City tour</div></div>
+    </div>
+
+    <!-- repeated why cards -->
+    <div class="section">
+      <div class="why-grid">
+        <div class="why-card photo"><img src="https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=400&q=70" alt=""><div class="cap">Homes for everyone</div></div>
+        <div class="why-card dark"><div class="stars">★★★★★</div><div class="big">4.8</div><div class="sub">from 2,300+ reviews</div></div>
+        <div class="why-card pale"><div class="big">6 cities</div><div class="sub">served nationwide</div></div>
+        <div class="why-card wide"><img src="https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&w=800&q=70" alt=""><div class="cap">1,200+ verified listings kept affordable & accessible</div></div>
+      </div>
+    </div>
+
+    <div class="foot">© 2026 Hlala Link. Everybody Deserves A Home.</div>
+  </div>
+
+  <!-- Bottom nav -->
+  <div class="bottomnav">
+    <div class="tab active"><span class="ic">🏠</span>Home<div class="dot"></div></div>
+    <div class="tab"><span class="ic">🔍</span>Browse</div>
+    <div class="tab"><span class="ic">👤</span>Profile</div>
+  </div>
+</div>
+</body>
+</html>

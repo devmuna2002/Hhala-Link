@@ -157,11 +157,31 @@ app.get("/api/health", async (req, res) => {
 
 const PORT = process.env.PORT || 3000;
 
+async function ensureVerificationAnswersColumn() {
+    // Agent screening answers (admin-reviewed verification questions).
+    // information_schema check keeps this safe on MySQL and MariaDB alike;
+    // failures never block boot (the column is only written when present).
+    try {
+        const check = await pool.query(
+            `SELECT COUNT(*) AS c FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'profiles'
+             AND COLUMN_NAME = 'verification_answers'`
+        );
+        if (Number(check.rows[0]?.c || 0) === 0) {
+            await pool.query("ALTER TABLE profiles ADD COLUMN verification_answers JSON NULL");
+            console.log("[boot] Added profiles.verification_answers column");
+        }
+    } catch (error) {
+        console.warn("[boot] verification_answers column check skipped:", error?.message || error);
+    }
+}
+
 async function startServer() {
     try {
         console.log(`[boot] NODE_ENV=${process.env.NODE_ENV || "(unset)"} PORT=${PORT}`);
         console.log(`[boot] MYSQL_URL=${process.env.MYSQL_URL ? "set" : "MISSING"} MYSQL_DATABASE=${process.env.MYSQL_DATABASE || "(unset)"} JWT_SECRET=${process.env.JWT_SECRET ? `set (${Buffer.byteLength(process.env.JWT_SECRET)} bytes)` : "MISSING"} CORS_ORIGINS=${process.env.CORS_ORIGINS || "(unset)"}`);
         await migrate();
+        await ensureVerificationAnswersColumn();
         app.listen(PORT, () => {
             console.log(`Hlala Link API running on http://localhost:${PORT}`);
         });

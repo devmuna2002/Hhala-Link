@@ -1630,7 +1630,8 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
 
 /* ═══════════════ REFERENCE LOOK v6 ═══════════════
    Matches the hlala_link_real_estate.html reference:
-   light hero, overlapping glass search card, image cards, newsletter footer */
+   light hero, search card popping from the hero bottom edge
+   (overlapping into the next section), image cards, newsletter footer */
 .hero {
   background:
     radial-gradient(900px 480px at 50% -10%, rgba(37, 99, 235, 0.10), transparent 60%),
@@ -1674,6 +1675,14 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
 .hero-search-card {
   margin: 0 auto -120px;
   padding: 22px 24px 24px;
+  animation: heroSearchPop .6s cubic-bezier(.2,.9,.3,1.1) both;
+}
+@keyframes heroSearchPop {
+  from { opacity: 0; transform: translateY(60px) scale(.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hero-search-card { animation: none; }
 }
 .search-tabs { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--border); padding-bottom: 18px; margin-bottom: 20px; }
 .purpose-btn.active { background: linear-gradient(135deg, #2563eb, #4f46e5); color: #fff; box-shadow: 0 8px 20px -6px rgba(37, 99, 235, 0.5); }
