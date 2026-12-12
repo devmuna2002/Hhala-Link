@@ -126,6 +126,76 @@ export async function requestPushNotification(payload) {
   return apiRequest('/notifications/push', { method: 'POST', body: payload });
 }
 
+// profiles.push_token is shared with the web app: it may hold a raw
+// web-push subscription JSON, or a merged {"expo","web"} object. Preserve
+// any stored web subscription when saving the Expo token.
+function mergePushTokens(existing, expoToken) {
+  if (!expoToken) return existing ?? null;
+  if (!existing) return expoToken;
+  let parsed = null;
+  try {
+    parsed = typeof existing === 'string' ? JSON.parse(existing) : existing;
+  } catch (_) {
+    parsed = null;
+  }
+  if (parsed && typeof parsed === 'object' && (parsed.expo || parsed.web)) {
+    parsed.expo = expoToken;
+    return JSON.stringify(parsed);
+  }
+  if (parsed && typeof parsed === 'object' && typeof parsed.endpoint === 'string') {
+    return JSON.stringify({ expo: expoToken, web: parsed });
+  }
+  return expoToken;
+}
+
+// Remove only the Expo key, preserving any web subscription.
+// Returns { value, changed }.
+function stripExpoPushToken(existing) {
+  if (!existing) return { value: existing ?? null, changed: false };
+  if (typeof existing === 'string' && existing.trim().startsWith('ExponentPushToken')) {
+    return { value: null, changed: true };
+  }
+  let parsed = null;
+  try {
+    parsed = typeof existing === 'string' ? JSON.parse(existing) : existing;
+  } catch (_) {
+    return { value: existing, changed: false };
+  }
+  if (parsed && typeof parsed === 'object' && typeof parsed.expo === 'string') {
+    delete parsed.expo;
+    const keys = Object.keys(parsed);
+    return { value: keys.length ? JSON.stringify(parsed) : null, changed: true };
+  }
+  return { value: existing, changed: false };
+}
+
+function myStoredPushToken(me) {
+  return me?.data?.profile?.push_token ?? me?.data?.user?.push_token ?? null;
+}
+
+// Save this device's Expo token via the REST API (the cPanel adapter has
+// no generic profiles update). Server overwrites the column, so merge
+// locally first to preserve any web subscription.
+export async function saveMyPushToken(expoToken) {
+  if (!expoToken) return { data: null, error: { message: 'No token' } };
+  const me = await apiRequest('/profiles/me', { timeoutMs: 8000 });
+  if (me.error) return me;
+  return apiRequest('/profiles/me', {
+    method: 'PUT',
+    body: { push_token: mergePushTokens(myStoredPushToken(me), expoToken) },
+    timeoutMs: 8000,
+  });
+}
+
+// Detach only this device's Expo token (sign-out), preserving web push.
+export async function clearMyExpoPushToken() {
+  const me = await apiRequest('/profiles/me', { timeoutMs: 8000 });
+  if (me.error) return me;
+  const { value, changed } = stripExpoPushToken(myStoredPushToken(me));
+  if (!changed) return { data: me.data, error: null };
+  return apiRequest('/profiles/me', { method: 'PUT', body: { push_token: value }, timeoutMs: 8000 });
+}
+
 function result(data, error = null) {
   return { data, error };
 }
@@ -405,8 +475,11 @@ class QueryBuilder {
 
     if (this.table === 'properties') {
       if (this.operation === 'select') {
-        const response = id ? await byId(`/properties/${encodeURIComponent(id)}`) : await apiRequest(`/properties?limit=100${/property_images|profiles!|owner:/.test(this.selectColumns || '') ? '' : '&include_images=0'}`);
-        return response.error ? response : result(id ? response.data?.property || null : readRows(response.data, 'properties'));
+        if (id) {
+          const response = await byId(`/properties/${encodeURIComponent(id)}`);
+          return response.error ? response : result(response.data?.property || null);
+        }
+        return this.selectPropertiesList();
       }
       if (this.operation === 'insert') {
         const inserted = [];
@@ -430,6 +503,15 @@ class QueryBuilder {
         if (isCurrent) {
           const response = await apiRequest('/profiles/me');
           if (response.error) {
+            // Deleted account: the profile row is gone (404) while the JWT
+            // still verifies. Drop the local session so the app signs out
+            // instead of idling as logged-in with no account. Other errors
+            // (network/5xx) stay tolerant and fall through below.
+            if (response.error?.status === 404) {
+              await clearSession();
+              notifyAuth('SIGNED_OUT');
+              return response;
+            }
             const fallback = await byId(`/profiles/${encodeURIComponent(id)}`);
             if (!fallback.error && fallback.data?.profile) return result([fallback.data.profile]);
             return response;
@@ -440,6 +522,13 @@ class QueryBuilder {
         if (id) {
           const response = await byId(`/profiles/${encodeURIComponent(id)}`);
           if (response.error) {
+            // Same deleted-account case via the by-id route (404 "Profile
+            // not found") when the queried id is our own.
+            if (response.error?.status === 404 && currentId && String(id).toLowerCase() === String(currentId).toLowerCase()) {
+              await clearSession();
+              notifyAuth('SIGNED_OUT');
+              return response;
+            }
             if (currentId && String(id).toLowerCase() === String(currentId).toLowerCase()) {
               const meResp = await apiRequest('/profiles/me');
               const prof = meResp.data?.profile || meResp.data?.user || null;
@@ -757,16 +846,38 @@ class QueryBuilder {
     }
 
     if (this.table === 'reviews') {
+      const mapReviewRow = (row) => ({
+        ...row,
+        body: row.body ?? row.comment ?? '',
+        comment: row.comment ?? row.body ?? '',
+        reviewer: row.reviewer || {
+          first_name: row.reviewer_name || '',
+          last_name: '',
+          avatar_url: row.reviewer_avatar || null,
+        },
+      });
       if (this.operation === 'select') {
-        const propertyId = this.filters.find(f => f.column === 'property_id')?.value;
-        const moverId = this.filters.find(f => f.column === 'mover_id')?.value;
-        const query = propertyId ? `?property_id=${encodeURIComponent(propertyId)}` : moverId ? `?mover_id=${encodeURIComponent(moverId)}` : '';
+        const propertyFilter = this.filters.find(f => f.column === 'property_id');
+        const moverFilter = this.filters.find(f => f.column === 'mover_id');
+        const propertyIds = propertyFilter ? (Array.isArray(propertyFilter.value) ? propertyFilter.value : [propertyFilter.value]) : [];
+        const moverIds = moverFilter ? (Array.isArray(moverFilter.value) ? moverFilter.value : [moverFilter.value]) : [];
+        const query = propertyIds.length
+          ? `?property_id=${encodeURIComponent(propertyIds.join(','))}`
+          : moverIds.length
+            ? `?mover_id=${encodeURIComponent(moverIds.join(','))}`
+            : '';
         const response = await byId(`/reviews${query}`);
-        return response.error ? response : result(readRows(response.data, 'reviews'));
+        return response.error ? response : result(readRows(response.data, 'reviews').map(mapReviewRow));
       }
       if (this.operation === 'insert') {
-        const response = await method('/reviews', this.values[0]);
-        return response.error ? response : result(response.data?.review || null);
+        const value = this.values?.[0] || {};
+        const response = await method('/reviews', {
+          property_id: value.property_id,
+          mover_id: value.mover_id,
+          rating: value.rating,
+          comment: value.comment ?? value.body ?? '',
+        });
+        return response.error ? response : result(response.data?.review ? mapReviewRow(response.data.review) : null);
       }
     }
 
@@ -815,6 +926,77 @@ class QueryBuilder {
     }
 
     return errorResult(`The cPanel MySQL API does not support ${this.operation} on "${this.table}" yet.`);
+  }
+
+  // GET /properties hard-caps every request at 100 rows, so a single call
+  // silently truncated every feed at the newest 100 rows — older listings
+  // never reached home at all. Walk `offset` until the reported `total` is
+  // covered (small parallel batches), pushing the cheap server-side filters
+  // down so each page counts only rows that can actually match.
+  async selectPropertiesList() {
+    const PAGE_SIZE = 100;
+    const MAX_ROWS = 1000; // safety valve: never pull more than 10 pages
+    const params = [];
+    const statusFilter = this.filters.find(f => f.column === 'status' && f.operator === 'eq' && typeof f.value === 'string');
+    if (statusFilter) params.push(`status=${encodeURIComponent(statusFilter.value)}`);
+    const ownerFilter = this.filters.find(f => f.column === 'owner_id' && f.operator === 'eq' && f.value != null && f.value !== '');
+    if (ownerFilter) params.push(`owner_id=${encodeURIComponent(String(ownerFilter.value))}`);
+    if (!/property_images|profiles!|owner:/.test(this.selectColumns || '')) params.push('include_images=0');
+    const base = `/properties?${params.length ? `${params.join('&')}&` : ''}`;
+    const fetchPage = (offset) => apiRequest(`${base}limit=${PAGE_SIZE}&offset=${offset}`);
+
+    const first = await fetchPage(0);
+    if (first.error) return first;
+    const rows = readRows(first.data, 'properties');
+    const total = Number(first.data?.total);
+
+    // `.in('id', …)` lookups (chat / notification thumbnails) stop as soon
+    // as every requested id has arrived. The list route has no ids filter,
+    // and GET /:id must not be used here — it bumps the view counter.
+    const idIn = this.filters.find(f => f.column === 'id' && f.operator === 'in' && Array.isArray(f.value));
+    const wanted = idIn ? new Set(idIn.value.map(String)) : null;
+    const wantedSeen = () => {
+      if (!wanted) return false;
+      rows.forEach(row => wanted.delete(String(row?.id)));
+      return wanted.size === 0;
+    };
+    if (wantedSeen()) return result(rows);
+
+    // Unknown `total` (older API build) or everything fits page 1 — done.
+    if (!Number.isFinite(total) || rows.length >= total) return result(rows);
+
+    // `.limit(n)` callers re-sort and slice client-side, so a small limit
+    // only ever needs one page — same cost as the old single request.
+    const cap = this.maxRows != null && !wanted
+      ? Math.min(total, Math.max(this.maxRows, PAGE_SIZE))
+      : Math.min(total, MAX_ROWS);
+
+    const offsets = [];
+    for (let offset = rows.length; offset < cap; offset += PAGE_SIZE) offsets.push(offset);
+    // Track ids so an API build that ignores `offset` (older deploys return
+    // the same first page every time) collapses to the rows we already have
+    // instead of rendering the same listing over and over.
+    const seen = new Set(rows.map(row => String(row?.id ?? '')));
+    for (let i = 0; i < offsets.length; i += 5) {
+      const pages = await Promise.all(offsets.slice(i, i + 5).map(fetchPage));
+      const failed = pages.find(p => p.error);
+      if (failed) return failed;
+      let addedAny = false;
+      for (const page of pages) {
+        const pageRows = readRows(page.data, 'properties');
+        if (pageRows.length === 0) break; // list shrank under us — done
+        for (const row of pageRows) {
+          const key = String(row?.id ?? '');
+          if (key && seen.has(key)) continue;
+          if (key) seen.add(key);
+          rows.push(row);
+          addedAny = true;
+        }
+      }
+      if (!addedAny) break; // no forward progress — stop paging
+      if (wantedSeen()) break;
+    }
+    return result(rows);
   }
 
   async deleteByIds(resource, id) {
@@ -868,7 +1050,7 @@ const auth = {
       currentUser = cachedUser;
 
       const response = await apiRequest('/auth/session');
-      if (response.error?.status === 401) {
+      if (response.error?.status === 401 || response.error?.status === 404) {
         await clearSession();
         return result({ session: null });
       }
@@ -934,6 +1116,9 @@ const auth = {
         phone_number: metadata.phone_number,
         role: metadata.role,
         city: metadata.city,
+        business_name: metadata.business_name,
+        vehicle_details: metadata.vehicle_details,
+        verification_answers: metadata.verification_answers,
       },
     });
     if (response.error) return result({ user: null, session: null }, response.error);
@@ -1025,7 +1210,21 @@ function makeChannel(name) {
           if (!initial && registration.initialized) {
             for (const [rowId, row] of next) {
               const old = previous.get(rowId);
-              if (!old) callback({ eventType: 'INSERT', new: row, old: {} });
+              if (!old) {
+                // Backfill guard: a row that is already old (e.g. a listing
+                // created hours ago re-appearing after a failed poll or a
+                // reordered page) is history, not a new event. Seed it
+                // silently so HomeScreen never pops a fake "new listing".
+                try {
+                  const raw = String(row?.created_at || '');
+                  const norm = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(:\d{2})?)/.test(raw)
+                    ? raw.replace(' ', 'T') + (/[zZ]|[+-]\d{2}:?\d{2}$/.test(raw) ? '' : 'Z')
+                    : raw;
+                  const created = norm ? Date.parse(norm) : NaN;
+                  if (isFinite(created) && Date.now() - created > 15 * 60 * 1000) continue;
+                } catch (_) {}
+                callback({ eventType: 'INSERT', new: row, old: {} });
+              }
               else if (JSON.stringify(old) !== JSON.stringify(row)) callback({ eventType: 'UPDATE', new: row, old });
             }
             for (const [rowId, old] of previous) {
@@ -1115,6 +1314,9 @@ const storage = {
 };
 
 const rpc = async (name, params = {}) => {
+  if (name === 'heartbeat') {
+    return apiRequest('/profiles/me/heartbeat', { method: 'POST' });
+  }
   if (name === 'increment_property_views') {
     return apiRequest(`/properties/${encodeURIComponent(params.prop_id)}/view`, { method: 'POST' });
   }

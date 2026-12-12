@@ -20,6 +20,14 @@ import { withTimeout, withRetry, isTransientError } from '../utils/network';
 import { enqueueOutbox } from '../utils/outbox';
 import { attachRatings } from '../utils/ratings';
 import { useResponsiveWidth } from '../utils/useResponsiveWidth';
+import {
+  detectUserCityFromDevice,
+  getSavedUserCity,
+  saveUserCity,
+  resolveUserCity,
+  isLocalToUser,
+  arrangeLocalFirst,
+} from '../utils/autoLocation';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Location from 'expo-location';
@@ -30,6 +38,11 @@ const MAX_RECENT_SEARCHES = 4;
 // Old placeholder recents — purged so only real searches are kept
 const FAKE_RECENTS = new Set(['harare apartments', 'borrowdale houses', 'bulawayo cottages']);
 const isVideoImg = (img) => img && img.url && (img.alt_text === 'video' || img.alt_text === 'advert' || img.url.startsWith('data:video') || VIDEO_URL_REGEX.test(img.url));
+// Video listings hide from the feed — they live in Community only.
+const hasVideoMedia = (item) => {
+  const imgs = Array.isArray(item?.property_images) ? item.property_images : [];
+  return imgs.some(isVideoImg);
+};
 
 // Smart location formatter — suburb+city takes priority to show e.g. "Borrowdale, Harare"
 function formatLocation(item) {
@@ -108,6 +121,9 @@ function scoreListing(p, ctx, rand) {
   s += Math.min(15, (Number(taste.typeSave?.[tType]) || 0) * 3); // saved taste
   if (p?.owner_id) s += Math.min(10, (Number(taste.agentTap?.[String(p.owner_id).toLowerCase()]) || 0) * 2);
   if (tCity) s += Math.min(8, (Number(taste.cityTap?.[tCity]) || 0) * 2);
+  // User's own location first: a local place outranks everything else
+  // inside its band (mingleFeed also partitions local before non-local).
+  if (ctx.userCity && isLocalToUser(p, ctx.userCity)) s += 50;
   s += rand() * 8; // exploration: new winners can surface
   return s;
 }
@@ -126,8 +142,18 @@ function mingleFeed(list, seed, seenSet, ctx) {
     .map((p) => ({ p, s: scoreListing(p, ctx || {}, rand) }))
     .sort((a, b) => b.s - a.s)
     .map((r) => r.p);
-  const rankedUnseen = rank(unseen);
-  const rankedSeen = rank(seenRows);
+  // First-appearing places are the user's location: within each seen
+  // band, local rows sort ahead of non-local rows automatically.
+  const userCity = (ctx && ctx.userCity) || '';
+  const isLocal = (p) => !!userCity && isLocalToUser(p, userCity);
+  const rankedUnseen = [
+    ...rank(unseen.filter(isLocal)),
+    ...rank(unseen.filter((p) => !isLocal(p))),
+  ];
+  const rankedSeen = [
+    ...rank(seenRows.filter(isLocal)),
+    ...rank(seenRows.filter((p) => !isLocal(p))),
+  ];
   for (let i = ads.length - 1; i > 0; i--) {
     const j = Math.floor(rand() * (i + 1));
     [ads[i], ads[j]] = [ads[j], ads[i]];
@@ -167,13 +193,10 @@ function mingleFeed(list, seed, seenSet, ctx) {
 }
 
 function TrendingMedia({ images, style, active = true }) {
+  // Videos live in Community only — listings show photos.
   const list = images || [];
-  const first = list.find(img => isVideoImg(img));
   const cover = list.find(img => !isVideoImg(img));
-  const url = (cover && cover.url) || 'https://images.unsplash.com/photo-1568605114967-8130f3a36994';
-  if (first) {
-    return <CardVideo uri={first.url} fallbackUri={url} style={style} active={active} />;
-  }
+  const url = cover ? cover.url : 'https://images.unsplash.com/photo-1568605114967-8130f3a36994';
   return <BlurFadeCardImage uri={url} style={style} />;
 }
 
@@ -195,12 +218,12 @@ const CATEGORIES = [
   { id: 'all', name: 'Real Estate', icon: 'business' },
   { id: 'house', name: 'House', icon: 'home' },
   { id: 'apartment', name: 'Apartment', icon: 'business' },
-  { id: 'townhouse', name: 'Townhouse', icon: 'business-outline' },
+  { id: 'townhouse', name: 'Townhouse', icon: 'business' },
   { id: 'flat', name: 'Flat', icon: 'business' },
   { id: 'hotel', name: 'Hotel', icon: 'bed' },
   { id: 'villa', name: 'Villa', icon: 'home' },
   { id: 'cottage', name: 'Cottages', icon: 'leaf' },
-  { id: 'studio', name: 'Studios', icon: 'bed-outline' },
+  { id: 'studio', name: 'Studios', icon: 'bed' },
   { id: 'room', name: 'Rooms', icon: 'grid' },
   { id: 'shops', name: 'Shops', icon: 'cart' },
   { id: 'offices', name: 'Offices', icon: 'briefcase' },
@@ -230,7 +253,18 @@ export default function HomeScreen({ navigation }) {
   const [selectedPurpose, setSelectedPurpose] = useState('rent'); // 'rent' | 'sale' | 'all'
   const [purposeOpen, setPurposeOpen] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState('all');
+  // Search filter pops on its own — once per device on first visit,
+  // so new users pick Rent / Buy / All without hunting for the icon.
+  const FILTER_AUTO_KEY = 'hlala_search_filter_autoshown';
   const [currentLocation, setCurrentLocation] = useState('All Locations');
+  // The user's own city (auto-detected) — first-appearing places are
+  // arranged from here. Kept in a ref too so background loads always
+  // rank against the latest value without re-creating closures.
+  const [userCity, setUserCity] = useState('');
+  const userCityRef = useRef('');
+  const userPickedLocationRef = useRef(false);
+  const autoLocatedRef = useRef(false);
+  const autoDetectingRef = useRef(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [suggestions, setSuggestions] = useState([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -579,6 +613,7 @@ export default function HomeScreen({ navigation }) {
       maxViews,
       savedTypes,
       taste: tasteRef.current,
+      userCity: userCityRef.current || userCity,
       searchHit: (p) => {
         if (tokens.length === 0) return false;
         const hay = [p?.title, p?.suburb, p?.city, p?.property_type].filter(Boolean).join(' ').toLowerCase();
@@ -908,6 +943,8 @@ export default function HomeScreen({ navigation }) {
   };
 
   const handleLocationSelect = (city) => {
+    // A manual pick wins over auto-location for the rest of this visit.
+    userPickedLocationRef.current = true;
     setCurrentLocation(city);
     setLocationModalVisible(false);
     loadListings(false, null, city);
@@ -943,6 +980,11 @@ export default function HomeScreen({ navigation }) {
         detected.some(v => v && String(v).toLowerCase().includes(city.toLowerCase()))
       );
       if (matched) {
+        // Remember this as the user's location so future launches also
+        // start from here (stored city is used for local-first ranking).
+        userCityRef.current = matched;
+        setUserCity(matched);
+        saveUserCity(matched).catch(() => {});
         handleLocationSelect(matched);
       } else {
         handleLocationSelect('All Locations');
@@ -954,6 +996,63 @@ export default function HomeScreen({ navigation }) {
       setLocating(false);
     }
   };
+
+  // First-appearing places = the user's own location, arranged
+  // automatically. Two-phase and silent: GPS is only read when
+  // permission is already granted (never prompted here). Phase 1
+  // applies the saved/profile city instantly so the first places are
+  // local straight away; phase 2 refines with live GPS. On the first
+  // run the feed filter is set to that city; afterwards local places
+  // keep ranking first even when the user switches to "All Locations".
+  const autoDetectUserLocation = useCallback(async () => {
+    if (autoLocatedRef.current || autoDetectingRef.current) return;
+    autoDetectingRef.current = true;
+    const applyCity = (city) => {
+      if (!city) return;
+      autoLocatedRef.current = true;
+      userCityRef.current = city;
+      setUserCity(city);
+      if (!userPickedLocationRef.current) setCurrentLocation(city);
+    };
+    try {
+      // Phase 1 (instant): saved device city + profile city.
+      const [saved, profileCity] = await Promise.all([
+        getSavedUserCity().catch(() => null),
+        (async () => {
+          try {
+            const user = await getSessionUser();
+            if (!user) return null;
+            const { data } = await supabase
+              .from('profiles')
+              .select('city')
+              .eq('id', user.id)
+              .single();
+            return data?.city || null;
+          } catch (_) {
+            return null;
+          }
+        })(),
+      ]);
+      const quick = resolveUserCity({
+        profileCity,
+        savedCity: saved,
+        detectedCity: null,
+        knownCities: CITIES,
+      });
+      applyCity(quick);
+      // Phase 2 (background): live GPS refines the city when permitted.
+      const detected = await detectUserCityFromDevice({ knownCities: CITIES }).catch(() => null);
+      if (detected) {
+        saveUserCity(detected).catch(() => {});
+        if (detected !== quick) applyCity(detected);
+      }
+    } finally {
+      autoDetectingRef.current = false;
+    }
+    // Runs once per mount; userCity lives in refs so later loads stay
+    // ranked against the latest city without re-running detection.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const openDetail = (item) => {
     if (item) recordTap(item).catch(() => {});
@@ -1068,13 +1167,15 @@ export default function HomeScreen({ navigation }) {
   const [avatarError, setAvatarError] = useState(false);
 
   const loadUserData = async () => {
-    // Header only renders the avatar — fetch just that (plus id) instead
-    // of the whole profile row, and keep it in a dedicated cache key so a
-    // slim row can never pollute the full-profile cache ProfileScreen owns.
+    // Header only renders the avatar — fetch just that (plus id and city)
+    // instead of the whole profile row, and keep it in a dedicated cache
+    // key so a slim row can never pollute the full-profile cache
+    // ProfileScreen owns. City feeds auto-location (first places shown
+    // are from the user's own location).
     try {
       const user = await getSessionUser();
       if (user) {
-        const { data, error } = await supabase.from('profiles').select('id, avatar_url').eq('id', user.id).single();
+        const { data, error } = await supabase.from('profiles').select('id, avatar_url, city').eq('id', user.id).single();
         if (error) throw error;
         if (data) {
           setUserData(data);
@@ -1256,11 +1357,35 @@ export default function HomeScreen({ navigation }) {
   };
 
   useEffect(() => {
-    // Launch default is always "All Locations" — GPS auto-detect never
-    // overrides it (users opt in via the location sheet instead).
+    // First-appearing places are the user's own location: auto-detect
+    // (silent GPS if permitted, else saved/profile city) and default
+    // the feed to it. An explicit manual pick later is never overridden.
+    autoDetectUserLocation();
     loadSavedProperties();
     loadUserData();
     fetchUnreadCounts();
+
+    // Search filter pops on its own — once per device, shortly after
+    // first paint, so the feed is visible underneath first. Tap outside,
+    // the X, or an option dismisses it; tapping the filter icon first
+    // counts as "shown" and suppresses this auto-pop.
+    let cancelled = false;
+    let timer = null;
+    (async () => {
+      try {
+        const shown = await AsyncStorage.getItem(FILTER_AUTO_KEY);
+        if (shown || cancelled) return;
+        timer = setTimeout(async () => {
+          if (cancelled) return;
+          try {
+            const shownNow = await AsyncStorage.getItem(FILTER_AUTO_KEY);
+            if (shownNow) return;
+            await AsyncStorage.setItem(FILTER_AUTO_KEY, '1');
+          } catch (_) {}
+          if (!cancelled) setPurposeOpen(true);
+        }, 1200);
+      } catch (_) {}
+    })();
 
     // Subscribe to realtime profile and notification changes.
     // Note: no direct messages-table subscription here. Every new message
@@ -1299,6 +1424,8 @@ export default function HomeScreen({ navigation }) {
     });
 
     return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
       if (profileChannel) supabase.removeChannel(profileChannel);
       if (notifsChannel) supabase.removeChannel(notifsChannel);
     };
@@ -1310,8 +1437,9 @@ export default function HomeScreen({ navigation }) {
 
   const filteredFeaturedListings = useMemo(() => {
     // Adverts never appear in Top Rated / trending — feed only.
+    // Video listings hide too — Community only.
     const noAdverts = (featuredListings || []).filter(
-      (p) => (p?.listing_purpose || '').toLowerCase() !== 'advert'
+      (p) => (p?.listing_purpose || '').toLowerCase() !== 'advert' && !hasVideoMedia(p)
     );
     if (selectedPurpose === 'rent') {
       return noAdverts.filter(isRentalListing);
@@ -1323,7 +1451,8 @@ export default function HomeScreen({ navigation }) {
   }, [featuredListings, selectedPurpose]);
 
   const filteredListings = useMemo(() => {
-    let list = listings;
+    // No video listings in the feed — Community only.
+    let list = (listings || []).filter((p) => !hasVideoMedia(p));
 
     // Instant client-side category filter — no network round-trip.
     if (selectedCategory !== 'all') {
@@ -1367,6 +1496,12 @@ export default function HomeScreen({ navigation }) {
 
   useFocusEffect(
     useCallback(() => {
+      // Retry auto-location when it hasn't resolved yet (e.g. location
+      // permission was granted in Settings after the first visit). No-op
+      // once the user's city is known or the user picked one manually.
+      if (!autoLocatedRef.current && !userPickedLocationRef.current) {
+        autoDetectUserLocation();
+      }
       loadUserData();
       fetchUnreadCounts();
       loadSavedProperties();
@@ -1462,7 +1597,11 @@ export default function HomeScreen({ navigation }) {
       await fillOwners(rec || []);
       persistOwners(rec || []);
       const recRated = await withTimeout(attachRatings(rec || []), 10000, 'ratings');
-      const mergedRec = mergeStable(listingsSnap.current, recRated);
+      // Keep the first-appearing places local across background refreshes:
+      // server order is newest-first, so re-apply the local-first
+      // arrangement before merging (stable — same order as initial load).
+      const arrangedRec = arrangeLocalFirst(recRated, userCityRef.current || userCity);
+      const mergedRec = mergeStable(listingsSnap.current, arrangedRec);
       if (mergedRec) {
         setListings(mergedRec);
         await AsyncStorage.setItem('cached_listings', JSON.stringify(mergedRec));
@@ -1693,7 +1832,14 @@ export default function HomeScreen({ navigation }) {
               <Ionicons name="close-circle" size={20} color="#8A8A8A" />
             </TouchableOpacity>
           )}
-          <TouchableOpacity style={styles.filterBtn} onPress={() => setPurposeOpen(true)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+          <TouchableOpacity
+            style={styles.filterBtn}
+            onPress={() => {
+              AsyncStorage.setItem(FILTER_AUTO_KEY, '1').catch(() => {});
+              setPurposeOpen(true);
+            }}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          >
             <Ionicons name="filter" size={26} color={t.text} />
           </TouchableOpacity>
         </View>
@@ -1903,11 +2049,12 @@ export default function HomeScreen({ navigation }) {
         isFavorite={requestItem ? savedProperties.includes(requestItem.id) : false}
       />
 
-      {/* Purpose dropdown modal */}
+      {/* Search filter — pops up from the bottom (slide), height fits
+          its content; tap outside / X / an option dismisses. */}
       <Modal
         visible={purposeOpen}
         transparent
-        animationType="fade"
+        animationType="slide"
         onRequestClose={() => setPurposeOpen(false)}
       >
         <TouchableOpacity
@@ -1917,7 +2064,16 @@ export default function HomeScreen({ navigation }) {
         >
           <View style={styles.purposeSheet}>
             <View style={styles.purposeSheetHandle} />
-            <Text style={styles.purposeSheetTitle}>Show properties</Text>
+            <View style={styles.purposeSheetHeader}>
+              <Text style={styles.purposeSheetTitle}>Show properties</Text>
+              <TouchableOpacity
+                onPress={() => setPurposeOpen(false)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                activeOpacity={0.7}
+              >
+                <Ionicons name="close" size={22} color={t.sub} />
+              </TouchableOpacity>
+            </View>
             {(['rent', 'sale', 'all']).map(opt => {
               const label = opt === 'rent' ? 'Rent' : opt === 'sale' ? 'Buy' : 'All Properties';
               const active = selectedPurpose === opt;
@@ -2222,6 +2378,8 @@ const buildStyles = (t) => StyleSheet.create({
     borderTopRightRadius: 24,
     padding: 18,
     paddingBottom: 34,
+    width: '100%',
+    alignSelf: 'stretch',
   },
   purposeSheetHandle: {
     alignSelf: 'center',
@@ -2231,13 +2389,18 @@ const buildStyles = (t) => StyleSheet.create({
     backgroundColor: '#E0E0E5',
     marginBottom: 14,
   },
+  purposeSheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
   purposeSheetTitle: {
     fontSize: 13,
     fontWeight: '600',
     color: t.sub,
     textTransform: 'uppercase',
     letterSpacing: 0.6,
-    marginBottom: 12,
   },
   purposeOption: {
     flexDirection: 'row',

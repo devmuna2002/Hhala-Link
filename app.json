@@ -2,19 +2,15 @@
   "expo": {
     "name": "Hlala Link",
     "slug": "hlala-link",
-    "version": "1.2.3",
-    "orientation": "portrait",
+    "version": "1.2.5",
+    "orientation": "default",
     "scheme": "hlalalink",
     "icon": "./assets/hlala-icon.png",
-    "userInterfaceStyle": "light",
-    "splash": {
-      "image": "./assets/hlala-icon.png",
-      "backgroundColor": "#FFFFFF",
-      "resizeMode": "contain"
-    },
+    "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.raisdaglobal.hlalalink",
+      "buildNumber": "14",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSAppTransportSecurity": {
@@ -26,7 +22,7 @@
     "android": {
       "package": "com.raisdaglobal.hlalalink",
       "googleServicesFile": "./google-services.json",
-      "versionCode": 10,
+      "versionCode": 14,
       "adaptiveIcon": {
         "foregroundImage": "./assets/hlala-icon.png",
         "backgroundColor": "#FFFFFF"
@@ -72,14 +68,32 @@
         {
           "photosPermission": "Allow Hlala Link to access your photos to upload listing and profile images."
         }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true
+          }
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/logo_new.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "backgroundColor": "#000000"
+        }
       ]
     ],
     "extra": {
-      "apiUrl": "https://hlala.raisdaglobal.co.zw",
+      "apiUrl": "https://api.bluebrands.co.zw",
       "eas": {
         "projectId": "0c017b89-8f01-4f27-9711-4bd62aa0e367"
       }
     },
-    "owner": "ehsanum"
+    "owner": "bluebrands-10"
   }
 }

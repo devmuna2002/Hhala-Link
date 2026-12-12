@@ -6,12 +6,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { supabase, getSessionUser } from '../supabase';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { FEED_SCROLL_EVENT } from '../utils/feedScroll';
+import { FEED_SCROLL_EVENT, HOME_TOP_EVENT, emitHomeTop } from '../utils/feedScroll';
 import { CONNECTION_EVENT, CONNECTION_RETRY_EVENT, isOfflineNow, requestReconnect } from '../utils/connection';
 import { useTheme } from '../utils/theme';
 import { signOutAndClear } from '../utils/auth';
 
-import HomeScreen from './HomeScreen';
+import PlugHomeScreen from './PlugHomeScreen';
+const HomeScreen = PlugHomeScreen;
 import SavedScreen from './SavedScreen';
 import NotificationsScreen from './NotificationsScreen';
 import ProfileScreen from './ProfileScreen';
@@ -45,6 +46,7 @@ function UploadPlaceholder() {
 }
 
 function ThreadsTabBar({ state, descriptors, navigation }) {
+  const { t } = useTheme();
   const windowWidth = useWindowDimensions().width;
   const insets = useSafeAreaInsets();
   const [counts, setCounts] = useState({ total: 0 });
@@ -287,11 +289,21 @@ function ThreadsTabBar({ state, descriptors, navigation }) {
 
     if (error) return;
 
-    const notifications = Array.isArray(data) ? data : [];
+    // Match alerts were removed product-wide — never count them.
+    const notifications = (Array.isArray(data) ? data : [])
+      .filter((n) => n?.type !== 'search_match' && n?.type !== 'property_match');
     setCounts({ total: notifications.length });
   };
 
   const setupRealtime = (userId) => {
+    let refetchTimer = null;
+    const debouncedRefetch = () => {
+      if (refetchTimer) return;
+      refetchTimer = setTimeout(() => {
+        refetchTimer = null;
+        fetchCounts(userId);
+      }, 1500);
+    };
     const channel = supabase
       .channel(`notifs_${userId}_${Date.now()}`)
       .on('postgres_changes', {
@@ -299,8 +311,11 @@ function ThreadsTabBar({ state, descriptors, navigation }) {
         schema: 'public',
         table: 'notifications',
         filter: `user_id=eq.${userId}`,
-      }, (payload) => {
-        setCounts(prev => ({ total: prev.total + 1 }));
+      }, () => {
+        // Never optimistically +1: polling replays re-fire old INSERTs and
+        // the badge climbs with phantom counts. Refetch the true unread
+        // count instead so the badge only moves when a row truly exists.
+        debouncedRefetch();
       })
       .on('postgres_changes', {
         event: 'UPDATE',
@@ -429,6 +444,9 @@ function ThreadsTabBar({ state, descriptors, navigation }) {
             });
             if (!focused && !event.defaultPrevented) {
               navigation.navigate(route.name, route.params);
+            } else if (focused && route.name === 'Home') {
+              // Double-tap Home: scroll the home feed back to the top.
+              try { emitHomeTop(); } catch {}
             }
           };
 
@@ -507,8 +525,8 @@ function ThreadsTabBar({ state, descriptors, navigation }) {
     >
       <View style={styles.logoutOverlay}>
         <Pressable style={StyleSheet.absoluteFill} onPress={() => setLogoutVisible(false)} />
-        <View style={styles.logoutCard}>
-          <View style={styles.logoutHandle} />
+        <View style={[styles.logoutCard, { backgroundColor: t.card }]}>
+          <View style={[styles.logoutHandle, { backgroundColor: t.hairline2 }]} />
           {avatarUrl ? (
             <Image source={{ uri: avatarUrl }} style={styles.logoutAvatar} />
           ) : (
@@ -516,13 +534,13 @@ function ThreadsTabBar({ state, descriptors, navigation }) {
               <Ionicons name="person" size={26} color="#8E8E93" />
             </View>
           )}
-          <Text style={styles.logoutTitle} numberOfLines={1}>
+          <Text style={[styles.logoutTitle, { color: t.text }]} numberOfLines={1}>
             {displayName ? `Log out of ${displayName}?` : 'Log out?'}
           </Text>
           <Text style={styles.logoutSub}>You'll be signed out on this device.</Text>
-          <View style={styles.logoutDivider} />
+          <View style={[styles.logoutDivider, { backgroundColor: t.hairline }]} />
           <Pressable
-            style={styles.logoutBtnDanger}
+            style={[styles.logoutBtnDanger, { backgroundColor: t.input }]}
             onPress={() => {
               try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); } catch (_) {}
               handleLogout();
@@ -531,9 +549,9 @@ function ThreadsTabBar({ state, descriptors, navigation }) {
             accessibilityRole="button"
             accessibilityLabel="Log out"
           >
-            <Text style={styles.logoutBtnDangerText}>{loggingOut ? 'Logging out…' : 'Log Out'}</Text>
+            <Text style={[styles.logoutBtnDangerText, { color: t.text }]}>{loggingOut ? 'Logging out…' : 'Log Out'}</Text>
           </Pressable>
-          <View style={styles.logoutDivider} />
+          <View style={[styles.logoutDivider, { backgroundColor: t.hairline }]} />
           <Pressable
             style={styles.logoutRow}
             onPress={() => setLogoutVisible(false)}

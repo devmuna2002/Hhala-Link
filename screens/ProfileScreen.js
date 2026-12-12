@@ -9,6 +9,7 @@ import {
   TouchableOpacity,
   StatusBar,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { emitFeedScroll } from '../utils/feedScroll';
@@ -20,6 +21,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { supabase, getSessionUser } from '../supabase';
 import { useTheme } from '../utils/theme';
 import { listDrafts } from '../utils/drafts';
+import { openAdminChat } from '../utils/adminChat';
 
 // System fonts — no Poppins on this screen (Threads style)
 const SYS_REGULAR = Platform.select({ ios: 'System', android: 'sans-serif' });
@@ -40,6 +42,7 @@ export default function ProfileScreen({ navigation }) {
   const [draftsCount, setDraftsCount] = useState(0);
   // Collapsible dropdown sections (Shortcuts open by default)
   const [openSections, setOpenSections] = useState({ shortcuts: true, support: false, settings: false });
+  const [adminBusy, setAdminBusy] = useState(false);
   const toggleSection = (key) => {
     try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); } catch {}
     setOpenSections(prev => ({ ...prev, [key]: !prev[key] }));
@@ -153,26 +156,26 @@ export default function ProfileScreen({ navigation }) {
     {
       id: 'saved',
       title: 'Saved',
-      icon: 'bookmark-outline',
+      icon: 'bookmark',
       route: 'Saved',
     },
     {
       id: 'messages',
       title: 'Messages',
-      icon: 'chatbubble-outline',
+      icon: 'paper-plane',
       route: 'UserList',
     },
     ...(roleKey === 'agent' || roleKey === 'landlord' || roleKey === 'admin' ? [
       {
         id: 'listings',
         title: 'My Listings',
-        icon: 'home-outline',
+        icon: 'home',
         route: 'AgentHome',
       },
       {
         id: 'drafts',
         title: 'My Drafts',
-        icon: 'document-outline',
+        icon: 'document',
         route: 'MyDrafts',
       },
     ] : []),
@@ -180,14 +183,14 @@ export default function ProfileScreen({ navigation }) {
       {
         id: 'moverhub',
         title: 'Moving Hub',
-        icon: 'swap-horizontal-outline',
+        icon: 'swap-horizontal',
         route: 'AgentHome',
       },
     ] : []),
     {
       id: 'movers',
       title: 'Find Movers',
-      icon: 'car-sport-outline',
+      icon: 'car-sport',
       route: 'MoversList',
     },
   ];
@@ -196,14 +199,17 @@ export default function ProfileScreen({ navigation }) {
     {
       id: 'help',
       title: 'Help Center',
-      icon: 'help-circle-outline',
+      icon: 'help-circle',
       route: 'Support',
     },
     {
       id: 'report',
       title: 'Report a Problem',
-      icon: 'flag-outline',
-      route: 'Support',
+      icon: 'flag',
+      // Starts a conversation with the admin team (no route — handled by
+      // the adminChat action in renderRow).
+      action: 'adminChat',
+      draft: 'Hi, I would like to report a problem: ',
     },
   ];
 
@@ -211,27 +217,27 @@ export default function ProfileScreen({ navigation }) {
     {
       id: 'settings',
       title: 'Settings',
-      icon: 'settings-outline',
+      icon: 'settings',
       route: 'Settings',
     },
     {
       id: 'privacy',
       title: 'Privacy',
-      icon: 'shield-checkmark-outline',
+      icon: 'shield-checkmark',
       route: 'Generic',
       params: { ...PRIVACY_POLICY },
     },
     {
       id: 'terms',
       title: 'Terms',
-      icon: 'document-text-outline',
+      icon: 'document-text',
       route: 'Generic',
       params: { ...TERMS_OF_SERVICE },
     },
     {
       id: 'about',
       title: 'About',
-      icon: 'information-circle-outline',
+      icon: 'information-circle',
       route: 'Generic',
       params: { ...ABOUT_APP },
     },
@@ -239,6 +245,12 @@ export default function ProfileScreen({ navigation }) {
 
   const go = (row) => {
     try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); } catch {}
+    // Report a Problem starts a conversation with the admin team instead
+    // of just opening the Help screen.
+    if (row.action === 'adminChat') {
+      startAdminChat(row.draft || '');
+      return;
+    }
     // Profile renders both as a tab and as a stack screen — resolve the
     // route in this navigator, else the parent, else via Main tabs.
     try {
@@ -258,18 +270,34 @@ export default function ProfileScreen({ navigation }) {
     } catch (_) {}
   };
 
-  const renderRow = (row, isLast) => (
+  const startAdminChat = async (draft) => {
+    if (adminBusy) return;
+    setAdminBusy(true);
+    try {
+      await openAdminChat(navigation, { draft });
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const renderRow = (row, isLast) => {
+    const busy = row.action === 'adminChat' && adminBusy;
+    return (
     <TouchableOpacity
       key={row.id}
-      style={[styles.row, isLast && styles.rowLast]}
+      style={[styles.row, isLast && styles.rowLast, busy && { opacity: 0.6 }]}
       onPress={() => go(row)}
       activeOpacity={0.6}
+      disabled={busy}
     >
       <Ionicons name={row.icon} size={22} color={t.text} style={styles.rowIcon} />
       <Text style={styles.rowTitle} numberOfLines={1}>{row.title}</Text>
-      <Ionicons name="chevron-forward" size={18} color="#C7C7CC" />
+      {busy
+        ? <ActivityIndicator size="small" color={t.text} />
+        : <Ionicons name="chevron-forward" size={18} color={t.sub} />}
     </TouchableOpacity>
-  );
+    );
+  };
 
   const sections = [
     { key: 'shortcuts', label: 'Shortcuts', rows: shortcutRows },
@@ -305,7 +333,7 @@ export default function ProfileScreen({ navigation }) {
 
   return (
     <View style={styles.root}>
-      <StatusBar barStyle={t.statusBar} backgroundColor={t.bg} />
+      <StatusBar barStyle={t.statusBar} />
 
       <ScrollView
         contentContainerStyle={styles.scroll}
@@ -338,7 +366,7 @@ export default function ProfileScreen({ navigation }) {
               accessibilityRole="button"
               accessibilityLabel="Settings"
             >
-              <Ionicons name="settings-outline" size={24} color={t.text} />
+              <Ionicons name="settings" size={24} color={t.text} />
             </TouchableOpacity>
           </View>
 
@@ -351,7 +379,7 @@ export default function ProfileScreen({ navigation }) {
               <Text style={styles.profileHandle} numberOfLines={1}>@{handle}</Text>
             </View>
             <TouchableOpacity onPress={() => navigation.navigate('EditProfile')} activeOpacity={0.8}>
-              <View>
+              <View style={styles.avatarRing}>
                 {profile?.avatar_url ? (
                   <Image source={{ uri: profile.avatar_url }} style={styles.avatarImg} />
                 ) : (
@@ -377,7 +405,7 @@ export default function ProfileScreen({ navigation }) {
             )}
             {!!profile?.city && (
               <View style={styles.pill}>
-                <Ionicons name="location-outline" size={13} color={t.sub} style={{ marginRight: 5 }} />
+                <Ionicons name="location" size={13} color={t.sub} style={{ marginRight: 5 }} />
                 <Text style={styles.pillText}>{profile.city}</Text>
               </View>
             )}
@@ -423,7 +451,7 @@ export default function ProfileScreen({ navigation }) {
               {needsBio && (
               <View style={styles.finishCard}>
                 <View style={styles.finishIconCircle}>
-                  <Ionicons name="pencil-outline" size={24} color={t.text} />
+                  <Ionicons name="pencil" size={24} color={t.text} />
                 </View>
                 <Text style={styles.finishCardTitle}>Add bio</Text>
                 <Text style={styles.finishCardSub} numberOfLines={2}>
@@ -442,7 +470,7 @@ export default function ProfileScreen({ navigation }) {
               <>
               <View style={styles.finishCard}>
                 <View style={styles.finishIconCircle}>
-                  <Ionicons name="home-outline" size={24} color={t.text} />
+                  <Ionicons name="home" size={24} color={t.text} />
                 </View>
                 <Text style={styles.finishCardTitle}>My listings</Text>
                 <Text style={styles.finishCardSub} numberOfLines={2}>
@@ -458,7 +486,7 @@ export default function ProfileScreen({ navigation }) {
               </View>
               <View style={styles.finishCard}>
                 <View style={styles.finishIconCircle}>
-                  <Ionicons name="document-outline" size={24} color={t.text} />
+                  <Ionicons name="document" size={24} color={t.text} />
                 </View>
                 <Text style={styles.finishCardTitle}>My drafts{draftsCount > 0 ? ` · ${draftsCount}` : ''}</Text>
                 <Text style={styles.finishCardSub} numberOfLines={2}>
@@ -483,7 +511,7 @@ export default function ProfileScreen({ navigation }) {
 
         {/* ─── Log Out (plain red-text row) ─── */}
         <TouchableOpacity style={styles.logoutRow} onPress={handleLogout} activeOpacity={0.6}>
-          <Ionicons name="log-out-outline" size={22} color="#FF3B30" style={styles.rowIcon} />
+          <Ionicons name="log-out" size={22} color="#FF3B30" style={styles.rowIcon} />
           <Text style={styles.logoutText}>Log Out</Text>
         </TouchableOpacity>
 
@@ -603,6 +631,13 @@ const buildStyles = (t) => StyleSheet.create({
     height: 72,
     borderRadius: 36,
     backgroundColor: t.tile,
+  },
+  // Ring: 2px brand-blue with a gap around the photo.
+  avatarRing: {
+    padding: 3,
+    borderRadius: 42,
+    borderWidth: 2,
+    borderColor: '#0A84FF',
   },
   avatarPlaceholder: {
     width: 72,

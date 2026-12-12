@@ -2,7 +2,7 @@ import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import Constants from 'expo-constants';
 import { Alert, Platform } from 'react-native';
-import { requestPushNotification, supabase, getSessionUser } from '../supabase';
+import { requestPushNotification, getSessionUser, saveMyPushToken, clearMyExpoPushToken } from '../supabase';
 
 // Expo Notification Config
 // Configure foreground notification presentation style (mimicking native alerts).
@@ -45,30 +45,6 @@ try {
   });
 } catch (e) {
   console.log('[NotificationService] setNotificationHandler skipped:', e?.message || e);
-}
-
-// profiles.push_token is shared with the web app: it may hold a raw web-push
-// subscription JSON, or a merged {"expo","web"} object. Preserve any stored
-// web subscription when saving the Expo token (and vice versa on web).
-function mergePushTokens(existing, expoToken) {
-  if (!expoToken) return existing ?? null;
-  if (!existing) return expoToken;
-  let parsed = null;
-  try {
-    parsed = typeof existing === 'string' ? JSON.parse(existing) : existing;
-  } catch (_) {
-    parsed = null;
-  }
-  if (parsed && typeof parsed === 'object' && (parsed.expo || parsed.web)) {
-    parsed.expo = expoToken;
-    return JSON.stringify(parsed);
-  }
-  if (parsed && typeof parsed === 'object' && typeof parsed.endpoint === 'string') {
-    return JSON.stringify({ expo: expoToken, web: parsed });
-  }
-  // Raw string (or anything else): keep the Expo token unless the stored
-  // value already looks like a web subscription wrapper.
-  return expoToken;
 }
 
 export const NotificationService = {
@@ -155,27 +131,13 @@ export const NotificationService = {
 
       if (token) {
         console.log('[NotificationService] Generated token:', token);
-        // profiles.push_token is shared with the web app (which stores a
-        // Web-Push subscription there). Merge instead of overwriting so a
-        // phone login doesn't wipe the browser subscription and vice versa.
-        let value = token;
-        try {
-          const { data } = await supabase
-            .from('profiles')
-            .select('push_token')
-            .eq('id', userId)
-            .maybeSingle();
-          value = mergePushTokens(data?.push_token, token);
-        } catch (_) {
-          value = token;
-        }
-        const { error } = await supabase
-          .from('profiles')
-          .update({ push_token: value })
-          .eq('id', userId);
+        // Saved via the REST API (PUT /profiles/me) — the cPanel adapter
+        // has no generic profiles update. The server overwrites the column,
+        // so the helper merges with any stored web subscription first.
+        const { error } = await saveMyPushToken(token);
 
         if (error) {
-          console.error('[NotificationService] Error saving token to Supabase:', error.message);
+          console.error('[NotificationService] Error saving push token:', error.message);
         } else {
           console.log('[NotificationService] Token successfully saved to database');
         }
@@ -200,13 +162,10 @@ export const NotificationService = {
       return;
     }
     try {
-      const { error } = await supabase
-        .from('profiles')
-        .update({ push_token: null })
-        .eq('id', userId);
+      const { error } = await clearMyExpoPushToken();
 
       if (error) {
-        console.error('[NotificationService] Error clearing token from Supabase:', error.message);
+        console.error('[NotificationService] Error clearing push token:', error.message);
       } else {
         console.log('[NotificationService] Token successfully cleared from database');
       }

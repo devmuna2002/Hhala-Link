@@ -22,6 +22,48 @@ function isVideoImage(img) {
 // First-frame poster cache: uri -> local thumbnail file.
 const thumbCache = new Map();
 
+// Measured aspect cache: uri -> clamped w/h ratio.
+const ratioCache = new Map();
+const DEFAULT_THREAD_RATIO = 4 / 5;
+
+// Landscape media keeps its landscape: measures the image (or the video's
+// first-frame thumbnail) once, then sizes the thread container to match —
+// clamped so panoramas/skyscrapers can't break the layout.
+function useAdaptiveRatio(uri, isVideo, enabled) {
+  const [ratio, setRatio] = useState(() => (uri && ratioCache.get(uri)) || DEFAULT_THREAD_RATIO);
+  useEffect(() => {
+    if (!enabled || !uri) return;
+    const cached = ratioCache.get(uri);
+    if (cached) {
+      setRatio(cached);
+      return;
+    }
+    let live = true;
+    (async () => {
+      try {
+        let target = uri;
+        if (isVideo) {
+          const { uri: thumb } = await VideoThumbnails.getThumbnailAsync(uri, { time: 500 });
+          if (!thumb) return;
+          target = thumb;
+        }
+        Image.getSize(
+          target,
+          (w, h) => {
+            if (!live || !w || !h) return;
+            const r = Math.min(1.91, Math.max(0.75, w / h));
+            ratioCache.set(uri, r);
+            setRatio(r);
+          },
+          () => {}
+        );
+      } catch (_) {}
+    })();
+    return () => { live = false; };
+  }, [uri, isVideo, enabled]);
+  return ratio;
+}
+
 // Facebook-style collage: 2 photos side-by-side, 3 as one big + two stacked,
 // 4+ as a 2x2 grid. Every tile carries the native bottom blur.
 function PhotoArea({ photos, styles }) {
@@ -309,9 +351,11 @@ export default function ListingCard({ item, onPress, onFavorite, isFavorite, wid
   }
 
   const coverImg = images.find(img => !isVideoImage(img));
-  const firstVideo = images.find(img => isVideoImage(img));
+  // Videos live in Community only — listings always show photos.
+  const rawFirstVideo = images.find(img => isVideoImage(img));
+  const firstVideo = null;
   // Adverts are flagged by purpose (photo adverts carry no video row).
-  const isAdvert = item.listing_purpose === 'advert' || firstVideo?.alt_text === 'advert';
+  const isAdvert = item.listing_purpose === 'advert' || rawFirstVideo?.alt_text === 'advert';
   // Adverts never open the description screen — tapping one opens its
   // link (website, WhatsApp, or call link — any scheme) in the matching
   // app. No link = no-op. Falls back to the first link inside the
@@ -325,7 +369,7 @@ export default function ListingCard({ item, onPress, onFavorite, isFavorite, wid
     if (!hasAdvertLink) return;
     try { Linking.openURL(advertLink); } catch (_) {}
   }, [hasAdvertLink, advertLink]);
-  const rawUrl = coverImg?.url || images[0]?.url || toPublicImageUrl(item.image_url);
+  const rawUrl = coverImg?.url || toPublicImageUrl(item.image_url);
   const imageUrl = typeof rawUrl === 'string' ? rawUrl.trim() : rawUrl;
   const nonVideoImages = images.filter(img => !isVideoImage(img));
   const photos = nonVideoImages.slice(0, 4);
@@ -345,6 +389,15 @@ export default function ListingCard({ item, onPress, onFavorite, isFavorite, wid
   const description = isAdvert
     ? stripAdvertLinks(listingDescription(item))
     : listingDescription(item);
+
+  // Thread hero sizing: measure once so landscape videos/photos render
+  // wide and portrait ones render tall (clamped). Only measured for the
+  // thread layout; grid cards keep their fixed tiles.
+  const useThreadLayout = wide && (!!firstVideo || isAdvert);
+  const ratioUri = firstVideo
+    ? toPublicImageUrl(firstVideo.url)
+    : (typeof imageUrl === 'string' ? imageUrl : null);
+  const adaptiveRatio = useAdaptiveRatio(ratioUri, !!firstVideo, useThreadLayout);
 
   // Listing agent (embedded `owner` join from the feed query). Shown as an
   // X-style byline footer so every card credits who listed it.
@@ -406,7 +459,7 @@ export default function ListingCard({ item, onPress, onFavorite, isFavorite, wid
                     <View style={styles.threadAdBadge}>
                       <Text style={styles.threadAdBadgeText}>AD</Text>
                     </View>
-                    <Ionicons name="open-outline" size={18} color={t.text} />
+                    <Ionicons name="open" size={18} color={t.text} />
                   </TouchableOpacity>
                 ) : (
                   <View style={styles.threadAdBadge}>
@@ -465,16 +518,16 @@ export default function ListingCard({ item, onPress, onFavorite, isFavorite, wid
               <CardVideo
                 uri={toPublicImageUrl(firstVideo.url)}
                 fallbackUri={imageUrl}
-                style={[styles.threadVideo, isAdvert && styles.threadVideoAdvert]}
+                style={[styles.threadVideo, { aspectRatio: adaptiveRatio }, isAdvert && styles.threadVideoAdvert]}
                 fit={isAdvert ? 'contain' : 'cover'}
                 showMute
                 active={videoActive}
               />
               ) : imageUrl ? (
-              <BlurFadeCardImage uri={imageUrl} fit={isAdvert ? 'contain' : 'cover'} style={[styles.threadVideo, isAdvert && styles.threadVideoAdvert]} />
+              <BlurFadeCardImage uri={imageUrl} fit={isAdvert ? 'contain' : 'cover'} style={[styles.threadVideo, { aspectRatio: adaptiveRatio }, isAdvert && styles.threadVideoAdvert]} />
               ) : (
               <View style={[styles.threadVideo, { backgroundColor: t.tile, justifyContent: 'center', alignItems: 'center' }]}>
-                <Ionicons name="image-outline" size={30} color={t.sub} />
+                <Ionicons name="image" size={30} color={t.sub} />
               </View>
               )}
             </TouchableOpacity>
@@ -552,7 +605,7 @@ export default function ListingCard({ item, onPress, onFavorite, isFavorite, wid
                 accessibilityRole="button"
                 accessibilityLabel="Open advert link"
               >
-                <Ionicons name="open-outline" size={18} color={t.text} />
+                <Ionicons name="open" size={18} color={t.text} />
               </TouchableOpacity>
             ) : (
               <View style={styles.adBadge}>
@@ -889,6 +942,8 @@ const buildStyles = (t) => StyleSheet.create({
     height: 38,
     borderRadius: 19,
     backgroundColor: t.tile,
+    borderWidth: 2,
+    borderColor: '#0A84FF',
   },
   agentAvatarFallback: {
     width: 38,
@@ -897,6 +952,8 @@ const buildStyles = (t) => StyleSheet.create({
     backgroundColor: '#111111',
     justifyContent: 'center',
     alignItems: 'center',
+    borderWidth: 2,
+    borderColor: '#0A84FF',
   },
   agentInitial: {
     color: '#FFFFFF',
@@ -969,8 +1026,8 @@ const buildStyles = (t) => StyleSheet.create({
   },
   threadRow: { flexDirection: 'row', alignItems: 'stretch' },
   threadAvatarCol: { width: 40, alignItems: 'center' },
-  threadAvatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: t.tile },
-  threadAvatarFallback: { backgroundColor: '#111111', justifyContent: 'center', alignItems: 'center' },
+  threadAvatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: t.tile, borderWidth: 2, borderColor: '#0A84FF' },
+  threadAvatarFallback: { backgroundColor: '#111111', justifyContent: 'center', alignItems: 'center', borderWidth: 2, borderColor: '#0A84FF' },
   threadInitial: { color: '#FFFFFF', fontSize: 16, fontFamily: 'Poppins_700Bold' },
   threadLine: { flex: 1, width: 2, borderRadius: 1, backgroundColor: t.hairline, marginTop: 8, marginBottom: 4 },
   threadContent: { flex: 1, marginLeft: 10, minWidth: 0 },

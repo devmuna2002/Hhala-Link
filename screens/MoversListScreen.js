@@ -9,6 +9,13 @@ import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase, getSessionUser } from '../supabase';
 import { withRetry, withTimeout } from '../utils/network';
+import {
+  detectUserCityFromDevice,
+  getSavedUserCity,
+  saveUserCity,
+  resolveUserCity,
+  isLocalToUser,
+} from '../utils/autoLocation';
 import { useTheme } from '../utils/theme';
 import ThreadsButton from '../components/ThreadsButton';
 import * as Haptics from 'expo-haptics';
@@ -60,6 +67,8 @@ export default function MoversListScreen({ navigation }) {
       const user = await getSessionUser();
       // Fire both independent startup queries together instead of
       // back-to-back; the city sort uses the fresh profile city below.
+      // First-appearing movers are the user's own location, arranged
+      // automatically: silent GPS (if permitted) > saved city > profile.
       const profileP = user
         ? supabase
             .from('profiles')
@@ -71,22 +80,37 @@ export default function MoversListScreen({ navigation }) {
         console.log('fetchMovers error', e?.message || e);
         return null;
       });
+      const locationP = Promise.all([
+        getSavedUserCity().catch(() => null),
+        detectUserCityFromDevice({ knownCities: FILTERS }).catch(() => null),
+      ]).then(([saved, detected]) => {
+        if (detected) saveUserCity(detected).catch(() => {});
+        return { saved, detected };
+      });
       // Instant paint from cache while both queries fly.
       try {
         const cached = await AsyncStorage.getItem('cached_movers');
         if (cached) setMovers(JSON.parse(cached));
       } catch (_) {}
-      const [{ data: profile }, moversList] = await Promise.all([profileP, moversP]);
-      let sortCity;
+      const [{ data: profile }, moversList, { saved, detected }] = await Promise.all([
+        profileP,
+        moversP,
+        locationP,
+      ]);
+      const sortCity = resolveUserCity({
+        profileCity: profile?.city,
+        savedCity: saved,
+        detectedCity: detected,
+        knownCities: FILTERS,
+      });
       if (profile) {
         setCurrentUserProfile(profile);
-        if (profile.city) {
-          setMyCity(profile.city);
-          sortCity = profile.city;
-        }
+      }
+      if (sortCity) {
+        setMyCity(sortCity);
       }
       if (moversList) {
-        const list = sortMoversByCity(moversList, sortCity !== undefined ? sortCity : myCity);
+        const list = sortMoversByCity(moversList, sortCity || myCity);
         setMovers(list);
         try { await AsyncStorage.setItem('cached_movers', JSON.stringify(list)); } catch (_) {}
       }
@@ -97,11 +121,12 @@ export default function MoversListScreen({ navigation }) {
 
   const MOVERS_SEL = 'id, first_name, last_name, avatar_url, city, phone_number, business_name, bio, vehicle_details, vehicle_photos';
 
+  // Local movers first, then everyone else — the user's location
+  // appears first automatically (tolerant city match, same as feed).
   const sortMoversByCity = (arr, city) => {
-    const cityNorm = (city || '').trim().toLowerCase();
-    if (!cityNorm) return shuffle(arr);
-    const local = arr.filter(m => (m.city || '').trim().toLowerCase() === cityNorm);
-    const others = arr.filter(m => (m.city || '').trim().toLowerCase() !== cityNorm);
+    if (!city || !String(city).trim()) return shuffle(arr);
+    const local = arr.filter(m => isLocalToUser(m, city));
+    const others = arr.filter(m => !isLocalToUser(m, city));
     return [...shuffle(local), ...shuffle(others)];
   };
 
@@ -211,7 +236,7 @@ export default function MoversListScreen({ navigation }) {
           ) : null}
           {vehicleText ? (
             <View style={styles.vehicleRow}>
-              <Ionicons name="car-outline" size={14} color={t.sub} />
+              <Ionicons name="car" size={14} color={t.sub} />
               <Text style={styles.vehicleText} numberOfLines={1}>{vehicleText}</Text>
             </View>
           ) : null}
@@ -231,7 +256,7 @@ export default function MoversListScreen({ navigation }) {
               activeOpacity={0.65}
               onPress={(e) => { try { e?.stopPropagation?.(); } catch (_) {} try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); } catch (_) {} openInbox(item); }}
             >
-              <Ionicons name="paper-plane-outline" size={20} color={t.text} />
+              <Ionicons name="paper-plane" size={20} color={t.text} />
             </TouchableOpacity>
             {item.phone_number ? (
               <TouchableOpacity
@@ -240,7 +265,7 @@ export default function MoversListScreen({ navigation }) {
                 activeOpacity={0.65}
                 onPress={(e) => { try { e?.stopPropagation?.(); } catch (_) {} try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); } catch (_) {} callMover(item); }}
               >
-                <Ionicons name="call-outline" size={20} color={t.text} />
+                <Ionicons name="call" size={20} color={t.text} />
               </TouchableOpacity>
             ) : null}
           </View>
@@ -253,7 +278,7 @@ export default function MoversListScreen({ navigation }) {
 
   return (
     <View style={styles.root}>
-      <StatusBar barStyle={t.statusBar} backgroundColor={t.bg} />
+      <StatusBar barStyle={t.statusBar} />
 
       {/* Header */}
       <View style={styles.header}>
@@ -272,7 +297,7 @@ export default function MoversListScreen({ navigation }) {
           {userAvatar ? (
             <Image source={{ uri: userAvatar }} style={styles.headerAvatarImg} />
           ) : (
-            <Ionicons name="person-circle-outline" size={32} color={t.sub} />
+            <Ionicons name="person-circle" size={32} color={t.sub} />
           )}
         </TouchableOpacity>
       </View>
@@ -280,7 +305,7 @@ export default function MoversListScreen({ navigation }) {
       {/* Search — Threads pill */}
       <View style={styles.searchSection}>
         <View style={styles.searchBar}>
-          <Ionicons name="search-outline" size={20} color={t.sub} />
+          <Ionicons name="search" size={20} color={t.sub} />
           <TextInput
             placeholder="Search"
             placeholderTextColor={t.sub}
@@ -335,7 +360,7 @@ export default function MoversListScreen({ navigation }) {
           ListEmptyComponent={
             <View style={styles.emptyWrap}>
               <View style={styles.emptyIconRing}>
-                <Ionicons name="people-outline" size={36} color={t.sub} />
+                <Ionicons name="people" size={36} color={t.sub} />
               </View>
               <Text style={styles.emptyTitle}>No movers found</Text>
               <Text style={styles.emptyBody}>

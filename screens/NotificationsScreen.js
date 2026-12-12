@@ -191,7 +191,15 @@ export default function NotificationsScreen({ navigation }) {
       // the sender inside data.
       const sameId = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
       const MESSAGE_SELF_TYPES = new Set(['message', 'landlord_message']);
+      // Match alerts were removed product-wide: never show search_match /
+      // property_match rows (the live DB trigger is dropped separately via
+      // database/remove_match_alerts.sql). Quietly mark any stragglers read.
+      const REMOVED_MATCH_TYPES = new Set(['search_match', 'property_match']);
       const notifs = (data || []).filter((n) => {
+        if (REMOVED_MATCH_TYPES.has(n?.type)) {
+          if (n?.id && !n?.is_read) markAsRead(n.id);
+          return false;
+        }
         if (!MESSAGE_SELF_TYPES.has(n?.type)) return true;
         const actorId = n?.actor?.id || n?.actor_id || n?.data?.senderId || n?.data?.sender_id || null;
         return !sameId(actorId, userId);
@@ -204,15 +212,9 @@ export default function NotificationsScreen({ navigation }) {
       if (notifs.length > 0) {
         AsyncStorage.setItem(`cached_notifications_${userId}`, JSON.stringify(notifs)).catch(() => {});
       }
-      // Auto-clear everything EXCEPT message alerts: a message stays
-      // unread (bold + badge) until its chat is opened. Tapping one opens
-      // the chat directly, which marks both sides read.
-      const pending = notifs.filter((n) => !n.is_read && !MESSAGE_TYPES.has(n.type));
-      if (pending.length > 0) {
-        for (const n of pending) {
-          markAsRead(n.id);
-        }
-      }
+      // Read state is sticky: rows stay bold until actually opened (tap),
+      // decided (mover/application actions), or cleared via Mark all read.
+      // Message alerts additionally stay unread until their chat is opened.
 
       // Collect all property IDs mentioned across notifications to fetch their pictures
       const propIdSet = new Set();
@@ -303,6 +305,17 @@ export default function NotificationsScreen({ navigation }) {
     } catch (error) {
       console.log('Error marking as read:', error.message);
     }
+  }
+
+  // Manual clear (replaces the old open-to-clear behavior): marks every
+  // non-message alert read. Message alerts are excluded so an unopened
+  // chat always stays bold.
+  async function markAllRead() {
+    const ids = notifications.filter((n) => !n.is_read && !MESSAGE_TYPES.has(n.type)).map((n) => n.id);
+    if (!ids.length) return;
+    try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); } catch (_) {}
+    setNotifications((prev) => prev.map((n) => (ids.includes(n.id) ? { ...n, is_read: true } : n)));
+    ids.forEach((id) => markAsRead(id));
   }
 
   // Interactive Quick Actions
@@ -435,8 +448,6 @@ export default function NotificationsScreen({ navigation }) {
   };
 
   const filtered = notifications.filter(matchFilter);
-  const newItems = filtered.filter((n) => !n.is_read);
-  const earlierItems = filtered.filter((n) => n.is_read);
 
   // Stack message notifications from the same conversation into one entry.
   // Single messages render as normal rows; groups of 2+ collapse until tapped.
@@ -463,9 +474,49 @@ export default function NotificationsScreen({ navigation }) {
   const entryUnread = (e) =>
     e.kind === 'single' ? !e.n.is_read : e.items.some((i) => !i.is_read);
 
-  const newEntries = buildEntries(newItems);
-  const earlierEntries = buildEntries(earlierItems);
-  const entryCount = newEntries.length + earlierEntries.length;
+  // Category sections instead of one time-sorted bucket: partition items
+  // first (newest first), stack messages per conversation inside the
+  // Messages section, then pin every unread row to the top (see below).
+  const COLLAPSED_PER_SECTION = 4;
+  const SECTIONS = [
+    { key: 'messages', label: 'Messages' },
+    { key: 'bookings', label: 'Bookings' },
+    { key: 'listings', label: 'Listings' },
+    { key: 'general', label: 'General' },
+  ];
+  const inCategory = (type, key) => {
+    if (key === 'messages') return MESSAGE_TYPES.has(type);
+    if (key === 'bookings') return BOOKING_TYPES.has(type);
+    if (key === 'listings') return LISTING_TYPES.has(type);
+    return !MESSAGE_TYPES.has(type) && !BOOKING_TYPES.has(type) && !LISTING_TYPES.has(type);
+  };
+
+  // Recency of an entry: newest message in a stack, otherwise the row itself.
+  const entryTime = (e) => {
+    const iso = e.kind === 'single' ? e.n?.created_at : e.items?.[0]?.created_at;
+    const parsed = iso ? Date.parse(iso) : NaN;
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  // Unread rows always sort above read rows (newest first inside each
+  // group), so nothing unread is ever buried under older, already-read
+  // activity further down the inbox.
+  const unreadFirst = (a, b) =>
+    (Number(entryUnread(b)) - Number(entryUnread(a))) || (entryTime(b) - entryTime(a));
+
+  const sectioned = SECTIONS.map((s) => {
+    const entries = buildEntries(filtered.filter((n) => inCategory(n.type, s.key)));
+    entries.sort(unreadFirst);
+    const unread = entries.filter(entryUnread).length;
+    // The collapsed window must never hide an unread row behind "Show more".
+    const shownCount = Math.min(entries.length, Math.max(COLLAPSED_PER_SECTION, unread));
+    return { ...s, entries, unread, shownCount };
+  })
+    .filter((s) => s.entries.length > 0)
+    // Sections carrying unread rise to the top; the canonical
+    // Messages → Bookings → Listings → General order holds otherwise.
+    .sort((a, b) => Number(b.unread > 0) - Number(a.unread > 0));
+  const entryCount = sectioned.reduce((a, s) => a + s.entries.length, 0);
+  const collapsedCount = sectioned.reduce((a, s) => a + s.shownCount, 0);
 
   const stackActorName = (item) => {
     const a = item.actor;
@@ -717,6 +768,17 @@ export default function NotificationsScreen({ navigation }) {
             </TouchableOpacity>
           ) : null}
           <Text style={styles.headerTitle}>Activity</Text>
+          {notifications.some((n) => !n.is_read && !MESSAGE_TYPES.has(n.type)) && (
+            <TouchableOpacity
+              onPress={markAllRead}
+              activeOpacity={0.7}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessibilityRole="button"
+              accessibilityLabel="Mark all as read"
+            >
+              <Text style={styles.markAllText}>Mark all read</Text>
+            </TouchableOpacity>
+          )}
         </View>
       </View>
 
@@ -776,15 +838,18 @@ export default function NotificationsScreen({ navigation }) {
           </View>
         ) : (
           <View>
-            {newEntries.length > 0 && (
-              <Text style={styles.sectionHeader}>New</Text>
-            )}
-            {(expanded ? newEntries : newEntries.slice(0, 15)).map(renderEntry)}
-            {(expanded ? earlierEntries : earlierEntries.slice(0, Math.max(0, 15 - Math.min(newEntries.length, 15)))).map(renderEntry)}
-            {entryCount > 15 && (
+            {sectioned.map((s) => (
+              <View key={s.key}>
+                <Text style={styles.sectionHeader}>
+                  {s.label}{s.unread > 0 ? ` (${s.unread} unread)` : ''}
+                </Text>
+                {(expanded ? s.entries : s.entries.slice(0, s.shownCount)).map(renderEntry)}
+              </View>
+            ))}
+            {entryCount > collapsedCount && (
               <View style={{ paddingHorizontal: 16, paddingVertical: 12, alignItems: 'center' }}>
                 <ThreadsButton
-                  title={expanded ? 'Show less' : `Show more (${entryCount - 15} more)`}
+                  title={expanded ? 'Show less' : `Show more (${entryCount - collapsedCount} more)`}
                   variant="muted"
                   size="sm"
                   onPress={() => setExpanded((v) => !v)}
@@ -823,6 +888,13 @@ const buildStyles = (t) => StyleSheet.create({
     fontFamily: SYS_MED,
     fontWeight: '700',
     color: t.text,
+    flex: 1,
+  },
+  markAllText: {
+    fontSize: 14,
+    fontFamily: SYS_MED,
+    fontWeight: '600',
+    color: t.sub,
   },
 
   filterContainer: {

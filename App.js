@@ -1,12 +1,17 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import {
   View,
+  Text,
   StyleSheet,
   StatusBar,
   AppState,
   Alert,
   Platform,
+  Modal,
+  TouchableOpacity,
+  ActivityIndicator,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import NetInfo from '@react-native-community/netinfo';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -36,6 +41,7 @@ import AvatarUploadModal from './components/AvatarUploadModal';
 
 // Screens
 import AuthScreen from './screens/AuthScreen';
+import HomeScreen from './screens/HomeScreen';
 import ApprovalPendingScreen from './screens/ApprovalPendingScreen';
 import MainTabs from './screens/MainTabs';
 import DetailScreen from './screens/DetailScreen';
@@ -67,7 +73,7 @@ const Stack = createNativeStackNavigator();
 const EXPO_PUBLIC_API_URL = (
   process.env.EXPO_PUBLIC_API_URL ||
   Constants.expoConfig?.extra?.apiUrl ||
-  'https://hlala.raisdaglobal.co.zw'
+  'https://api.bluebrands.co.zw'
 ).replace(/\/$/, '');
 
 const API_BASE = `${EXPO_PUBLIC_API_URL}/api`;
@@ -110,6 +116,20 @@ function AppContent() {
           setUserProfile(data.user);
         }
         console.log('[App] Profile loaded:', data.user.full_name || data.user.email);
+      } else if (response.status === 404) {
+        // Deleted account: the profile row is gone (JWT still verifies).
+        // Sign out locally instead of idling as logged-in with no account.
+        // Other failures (network/5xx) keep the existing tolerant path below.
+        console.log('[App] Profile gone (404) — signing out deleted account');
+        if (isMountedRef.current) {
+          setUserProfile(null);
+        }
+        try {
+          const token = await AsyncStorage.getItem('hlala_link_token');
+          if (token) {
+            Promise.resolve(signOutAndClear()).catch(() => {});
+          }
+        } catch (_) {}
       } else {
         console.log('[App] Profile load failed:', data?.message);
         if (isMountedRef.current) {
@@ -126,8 +146,9 @@ function AppContent() {
 
   // Push is on by default: on launch, request the OS permission (the
   // system prompt appears only if never asked) and register the Expo
-  // token. Denied at system level = stay silent; the Profile → Settings
-  // toggle remains the manual off/on switch.
+  // token. Same flow as location: a soft denial re-asks the OS; only a
+  // hard denial (canAskAgain === false) stays silent — the Profile →
+  // Settings toggle remains the manual off/on switch.
   const autoEnablePush = async (userId, onDone) => {
     const done = () => {
       try { onDone && onDone(); } catch (_) {}
@@ -135,8 +156,8 @@ function AppContent() {
     if (!userId) { done(); return; }
     try {
       const perms = await import('./utils/permissions');
-      const status = await perms.getNotificationPermission().catch(() => 'denied');
-      if (status === 'denied') { done(); return; }
+      const { status, canAskAgain } = await perms.getNotificationPermissionDetailed().catch(() => ({ status: 'undetermined', canAskAgain: true }));
+      if (status === 'denied' && !perms.isAskable(status, canAskAgain)) { done(); return; }
       const result = await import('./services/NotificationService');
       await result.NotificationService.registerForPushNotificationsAsync(userId);
     } catch (_) {}
@@ -292,16 +313,168 @@ function AppContent() {
     };
   }, [loadUserProfile]);
 
+  // First launch on this device: ask for Notifications + Location once per
+  // install (device-scoped flag, so it shows for any account on a fresh
+  // install). The OS only ever shows its own dialog once per permission —
+  // later launches and the per-feature prompts reuse the stored choice.
+  const [showPerms, setShowPerms] = useState(false);
+  const [permBusy, setPermBusy] = useState(null);
+  const [permStatuses, setPermStatuses] = useState({ notifications: 'undetermined', location: 'undetermined' });
+
+  useEffect(() => {
+    if (isAuthLoading) return;
+    (async () => {
+      try {
+        const done = await AsyncStorage.getItem('hlala_first_launch_permissions_done');
+        if (done) return;
+        const perms = await import('./utils/permissions');
+        const [n, l] = await Promise.all([
+          perms.getNotificationPermission().catch(() => 'undetermined'),
+          perms.getLocationPermission().catch(() => 'undetermined'),
+        ]);
+        if (isMountedRef.current) {
+          setPermStatuses({ notifications: n || 'undetermined', location: l || 'undetermined' });
+          setShowPerms(true);
+        }
+      } catch (_) {}
+    })();
+  }, [isAuthLoading]);
+
+  const refreshPermStatuses = async () => {
+    try {
+      const perms = await import('./utils/permissions');
+      const [n, l] = await Promise.all([
+        perms.getNotificationPermission().catch(() => 'undetermined'),
+        perms.getLocationPermission().catch(() => 'undetermined'),
+      ]);
+      if (isMountedRef.current) {
+        setPermStatuses({ notifications: n || 'undetermined', location: l || 'undetermined' });
+      }
+    } catch (_) {}
+  };
+
+  const enablePerm = async (kind) => {
+    if (permBusy) return;
+    setPermBusy(kind);
+    try {
+      const perms = await import('./utils/permissions');
+      // Notifications and location are identical: ALWAYS try the OS prompt
+      // first (even when currently denied). Settings is only offered after
+      // the OS request still returns a denial — never before.
+      const result = kind === 'notifications'
+        ? await perms.requestNotificationPermissionDetailed()
+        : await perms.requestLocationPermissionDetailed();
+      if (result.status === 'granted') {
+        if (kind === 'notifications' && session?.id) {
+          autoEnablePush(session.id, () => {});
+        }
+      } else {
+        const label = kind === 'notifications' ? 'Notifications' : 'Location';
+        Alert.alert(
+          label,
+          `${label} permission is still off. You can turn it on in your device Settings for Hlala Link.`,
+          [
+            { text: 'Not Now', style: 'cancel' },
+            { text: 'Open Settings', onPress: () => openPermSettings() },
+          ]
+        );
+      }
+    } catch (_) {} finally {
+      if (isMountedRef.current) setPermBusy(null);
+      refreshPermStatuses().catch(() => {});
+    }
+  };
+
+  const openPermSettings = async () => {
+    try {
+      const perms = await import('./utils/permissions');
+      await perms.openSystemSettings();
+    } catch (_) {}
+  };
+
+  const finishPerms = async () => {
+    try {
+      await AsyncStorage.setItem('hlala_first_launch_permissions_done', '1');
+    } catch (_) {}
+    if (isMountedRef.current) setShowPerms(false);
+    if (session?.id) {
+      try { autoEnablePush(session.id, () => {}); } catch (_) {}
+    }
+  };
+
+  const permStyles = useMemo(() => buildPermStyles(theme), [theme]);
+
+  const permRow = (kind, icon, title, sub) => {
+    const status = permStatuses[kind];
+    const granted = status === 'granted';
+    const busy = permBusy === kind;
+    return (
+      <View style={permStyles.row} key={kind}>
+        <View style={permStyles.iconCircle}>
+          <Ionicons name={icon} size={20} color={theme.text} />
+        </View>
+        <View style={permStyles.rowMain}>
+          <Text style={permStyles.rowTitle}>{title}</Text>
+          <Text style={permStyles.rowSub} numberOfLines={2}>{sub}</Text>
+        </View>
+        {granted ? (
+          <View style={permStyles.onPill}>
+            <Ionicons name="checkmark" size={14} color={theme.bg} />
+            <Text style={permStyles.onText}>On</Text>
+          </View>
+        ) : (
+          <TouchableOpacity
+            style={permStyles.enableBtn}
+            onPress={() => enablePerm(kind)}
+            disabled={!!busy}
+            activeOpacity={0.7}
+          >
+            {busy ? (
+              <ActivityIndicator size="small" color={theme.bg} />
+            ) : (
+              <Text style={permStyles.enableText}>Enable</Text>
+            )}
+          </TouchableOpacity>
+        )}
+      </View>
+    );
+  };
+
   // AppState listener
   useEffect(() => {
     const handleAppState = (nextState) => {
       if (nextState === 'active' && session?.id && !isAuthLoading) {
         loadUserProfile(session.id);
+        try {
+          const p = supabase.rpc('heartbeat');
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch (_) {}
       }
     };
     const subscription = AppState.addEventListener('change', handleAppState);
     return () => subscription.remove();
   }, [session, isAuthLoading, loadUserProfile]);
+
+  // Presence heartbeat: marks me online while signed in (the server
+  // throttles writes to one per 2 minutes, so this is cheap).
+  // Best-effort — failures never surface.
+  useEffect(() => {
+    if (!session?.id || isAuthLoading) return undefined;
+    let cancelled = false;
+    const beat = () => {
+      if (cancelled) return;
+      try {
+        const p = supabase.rpc('heartbeat');
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (_) {}
+    };
+    beat();
+    const timer = setInterval(beat, 60000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [session?.id, isAuthLoading]);
 
   // Ensure profile loaded when session is present
   useEffect(() => {
@@ -330,10 +503,11 @@ function AppContent() {
   }
 
   // Stubborn avatar gate: any signed-in user whose profile has no photo gets
-  // the upload modal over everything — login, foreground, role switch,
-  // approval — until a photo is saved. Sign-out is the only way out, and
-  // the gate re-pops on next login.
-  const needsAvatar = !!session && !!userProfile && !userProfile.avatar_url;
+  // the upload modal over everything — login, foreground, role switch —
+  // until a photo is saved. Sign-out is the only way out, and the gate
+  // re-pops on next login. Pending agents/movers are exempt: until admin
+  // approval they see only "Verification in progress".
+  const needsAvatar = !!session && !!userProfile && !userProfile.avatar_url && !needsApproval;
   const handleAvatarSaved = (url) => {
     if (isMountedRef.current) {
       setUserProfile((prev) => (prev ? { ...prev, avatar_url: url } : prev));
@@ -384,7 +558,7 @@ function AppContent() {
         } catch (_) {}
       }}
     >
-      <View style={styles.container}>
+      <View style={[styles.container, { backgroundColor: theme.bg }]}>
         <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
         <Stack.Navigator
           screenOptions={{
@@ -413,6 +587,7 @@ function AppContent() {
             ) : (
             <>
               <Stack.Screen name="Main" component={MainTabs} />
+              <Stack.Screen name="BrowseListings" component={HomeScreen} />
               <Stack.Screen
                 name="Detail"
                 component={DetailScreen}
@@ -482,6 +657,24 @@ function AppContent() {
           onDismiss={() => {}}
           onSignOut={handleAvatarSignOut}
         />
+
+        {/* First-launch permissions prompt (once per device) */}
+        <Modal visible={showPerms} transparent animationType="slide" onRequestClose={finishPerms}>
+          <View style={permStyles.overlay}>
+            <View style={permStyles.card}>
+              <View style={permStyles.handle} />
+              <Text style={permStyles.title}>Enable permissions</Text>
+              <Text style={permStyles.sub}>
+                Get alerts for messages, reserves and new listings — and let Hlala Link detect your city.
+              </Text>
+              {Platform.OS !== 'web' && permRow('notifications', 'notifications', 'Notifications', 'Messages, reserves & new listings.')}
+              {permRow('location', 'location', 'Location', 'Auto-detect your city for nearby homes & movers.')}
+              <TouchableOpacity style={permStyles.primary} onPress={finishPerms} activeOpacity={0.85}>
+                <Text style={permStyles.primaryText}>Continue</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
       </View>
     </NavigationContainer>
   );
@@ -515,20 +708,121 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <GestureHandlerRootView style={{ flex: 1, backgroundColor: '#FFFFFF' }}>
-        <SafeAreaProvider initialMetrics={initialWindowMetrics}>
-          <ThemeProvider>
+      <ThemeProvider>
+        <ThemedRootView>
+          <SafeAreaProvider initialMetrics={initialWindowMetrics}>
             <AppContent />
-          </ThemeProvider>
-        </SafeAreaProvider>
-      </GestureHandlerRootView>
+          </SafeAreaProvider>
+        </ThemedRootView>
+      </ThemeProvider>
     </ErrorBoundary>
+  );
+}
+
+// Root surface follows the theme: dark is the default, so launch must not
+// flash white before the navigator paints.
+function ThemedRootView({ children }) {
+  const { t } = useTheme();
+  return (
+    <GestureHandlerRootView style={{ flex: 1, backgroundColor: t.bg }}>
+      {children}
+    </GestureHandlerRootView>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#FFFFFF',
   },
+});
+
+// First-launch permissions prompt (Threads-style bottom sheet).
+const buildPermStyles = (t) => StyleSheet.create({
+  overlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  card: {
+    backgroundColor: t.card,
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderLeftWidth: StyleSheet.hairlineWidth,
+    borderRightWidth: StyleSheet.hairlineWidth,
+    borderColor: t.hairline,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: Platform.OS === 'ios' ? 34 : 24,
+  },
+  handle: {
+    width: 40,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: t.hairline,
+    alignSelf: 'center',
+    marginBottom: 14,
+  },
+  title: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: t.text,
+    letterSpacing: -0.3,
+  },
+  sub: {
+    fontSize: 14,
+    color: t.sub,
+    lineHeight: 20,
+    marginTop: 6,
+    marginBottom: 16,
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: t.input,
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 10,
+    gap: 12,
+  },
+  iconCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: t.tile,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  rowMain: { flex: 1, minWidth: 0 },
+  rowTitle: { fontSize: 16, fontWeight: '600', color: t.text },
+  rowSub: { fontSize: 13, color: t.sub, marginTop: 2, lineHeight: 18 },
+  enableBtn: {
+    backgroundColor: t.text,
+    borderRadius: 999,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    minWidth: 92,
+    alignItems: 'center',
+  },
+  enableText: { fontSize: 14, fontWeight: '700', color: t.bg },
+  onPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: t.text,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    gap: 4,
+    opacity: 0.85,
+  },
+  onText: { fontSize: 14, fontWeight: '700', color: t.bg },
+  primary: {
+    backgroundColor: t.text,
+    borderRadius: 999,
+    minHeight: 56,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginTop: 8,
+  },
+  primaryText: { fontSize: 17, fontWeight: '700', color: t.bg },
 });

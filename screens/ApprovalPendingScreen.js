@@ -138,7 +138,7 @@ export default function ApprovalPendingScreen({ user, profile, onApproved, onSig
 
   return (
     <SafeAreaView style={styles.container}>
-      <StatusBar barStyle={t.statusBar} backgroundColor={t.bg} />
+      <StatusBar barStyle={t.statusBar} />
       <View style={styles.content}>
         {/* Status tile */}
         <Animated.View style={[styles.iconTile, { transform: [{ scale: pulseAnim }] }]}>
@@ -221,7 +221,7 @@ export default function ApprovalPendingScreen({ user, profile, onApproved, onSig
       {/* Sign out footer */}
       <View style={styles.footer}>
         <TouchableOpacity onPress={onSignOut} style={styles.signOutBtn} activeOpacity={0.65}>
-          <Ionicons name="log-out-outline" size={16} color="#FF3B30" style={{ marginRight: 6 }} />
+          <Ionicons name="log-out" size={16} color="#FF3B30" style={{ marginRight: 6 }} />
           <Text style={styles.signOutText}>Sign out / Switch account</Text>
         </TouchableOpacity>
       </View>

@@ -17,6 +17,7 @@ const isVideoImage = (img) =>
 const STATUS_BADGES = {
   pending:   { label: 'Pending',  bg: 'transparent', color: '#B26A00' },
   rejected:  { label: 'Rejected', bg: 'transparent', color: '#FF3B30' },
+  reserved:  { label: 'Reserved', bg: 'transparent', color: '#0A84FF' },
   available: { label: 'Approved',     bg: 'transparent', color: '#1E8E4E' },
 };
 
@@ -548,7 +549,7 @@ export default function AgentHomeScreen({ navigation }) {
                   accessibilityLabel={selectedListings.length === myListings.length ? 'Deselect all' : 'Select all'}
                 >
                   <Ionicons
-                    name={selectedListings.length === myListings.length ? 'checkbox' : 'square-outline'}
+                    name={selectedListings.length === myListings.length ? 'checkbox' : 'square'}
                     size={20}
                     color={t.text}
                   />
@@ -562,7 +563,7 @@ export default function AgentHomeScreen({ navigation }) {
                     style={[styles.toolbarBtn, { opacity: 1 }]}
                     accessibilityLabel="Delete selected"
                   >
-                    <Ionicons name="trash-outline" size={20} color="#FF3B30" />
+                    <Ionicons name="trash" size={20} color="#FF3B30" />
                     <Text style={{ ...styles.toolbarText, color: '#FF3B30' }}>Delete</Text>
                   </TouchableOpacity>
                 </View>
@@ -603,7 +604,7 @@ export default function AgentHomeScreen({ navigation }) {
             </View>
           ) : myListings.length === 0 ? (
             <View style={styles.pfEmpty}>
-              <Ionicons name="home-outline" size={48} color={t.sub} style={{ marginBottom: 16, opacity: 0.4 }} />
+              <Ionicons name="home" size={48} color={t.sub} style={{ marginBottom: 16, opacity: 0.4 }} />
               <Text style={styles.emptyText}>You haven't uploaded any properties yet.</Text>
               <Text style={{ textAlign: 'center', color: t.sub, fontSize: 14, marginTop: 8 }}>
                 Start by adding your first listing to showcase your properties.
@@ -641,7 +642,7 @@ export default function AgentHomeScreen({ navigation }) {
                   >
                     {isSelectionMode && (
                       <Ionicons
-                        name={isSelected ? 'checkmark-circle' : 'ellipse-outline'}
+                        name={isSelected ? 'checkmark-circle' : 'ellipse'}
                         size={24}
                         color={isSelected ? t.text : t.sub}
                         style={{ marginRight: 10, alignSelf: 'center' }}
@@ -654,7 +655,7 @@ export default function AgentHomeScreen({ navigation }) {
                       <Image source={{ uri: coverImg }} style={styles.pfCover} />
                     ) : (
                       <View style={[styles.pfCover, styles.pfCoverEmpty]}>
-                        <Ionicons name="image-outline" size={24} color={t.sub} />
+                        <Ionicons name="image" size={24} color={t.sub} />
                       </View>
                     )}
                     <View style={styles.pfBody}>
@@ -667,30 +668,44 @@ export default function AgentHomeScreen({ navigation }) {
                         {item.views || 0} views · {new Date(item.created_at).toLocaleDateString()}
                       </Text>
                       {!isSelectionMode && (
-                        <View style={styles.pfActions}>
+                        <>
+                          <View style={styles.pfActions}>
+                            <TouchableOpacity
+                              onPress={(e) => {
+                                try { e.stopPropagation(); } catch (_) {}
+                                navigation.navigate('AddListing', { editItem: item });
+                              }}
+                              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            >
+                              <Text style={styles.pfEdit}>Edit</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              onPress={(e) => {
+                                try { e.stopPropagation(); } catch (_) {}
+                                handleDelete(item.id);
+                              }}
+                              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            >
+                              <Text style={styles.pfDelete}>Delete</Text>
+                            </TouchableOpacity>
+                          </View>
                           <TouchableOpacity
                             onPress={(e) => {
                               try { e.stopPropagation(); } catch (_) {}
-                              navigation.navigate('AddListing', { editItem: item });
+                              // Open this exact listing as visitors see it,
+                              // not the generic Explore feed.
+                              navigation.navigate('Detail', { propertyId: item.id, item });
                             }}
+                            style={styles.pfViewBtn}
+                            activeOpacity={0.75}
+                            accessibilityRole="button"
+                            accessibilityLabel={`View ${item.title || 'this listing'} on site`}
                           >
-                            <Text style={styles.pfEdit}>Edit</Text>
+                            <Ionicons name="open" size={15} color={t.primary} style={{ marginRight: 6 }} />
+                            <Text style={styles.pfViewBtnText}>View on site</Text>
+                            <Ionicons name="chevron-forward" size={15} color={t.primary} style={{ marginLeft: 4 }} />
                           </TouchableOpacity>
-                          <TouchableOpacity
-                            onPress={(e) => {
-                              try { e.stopPropagation(); } catch (_) {}
-                              handleDelete(item.id);
-                            }}
-                          >
-                            <Text style={styles.pfDelete}>Delete</Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity
-                            onPress={() => navigation.navigate('Main', { screen: 'Explore' }) }
-                            style={{ paddingTop: 4, paddingBottom: 4, borderWidth: 1, borderColor: t.border, borderRadius: 20, marginTop: 4 }}
-                          >
-                            <Text style={{ fontSize: 12, color: t.primary }}>View on site</Text>
-                          </TouchableOpacity>
-                        </View>
+                        </>
                       )}
                     </View>
                   </TouchableOpacity>
@@ -851,6 +866,20 @@ const buildStyles = (t) => StyleSheet.create({
   pfActions: { flexDirection: 'row', alignItems: 'center', gap: 20, marginTop: 10 },
   pfEdit: { fontFamily: Platform.select({ ios: 'System', android: 'sans-serif-medium' }), fontSize: 15, fontWeight: '600', color: t.text },
   pfDelete: { fontFamily: Platform.select({ ios: 'System', android: 'sans-serif' }), fontSize: 15, fontWeight: '400', color: '#FF3B30' },
+  pfViewBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    alignSelf: 'flex-start',
+    marginTop: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: t.primary,
+    backgroundColor: t.input,
+  },
+  pfViewBtnText: { fontFamily: Platform.select({ ios: 'System', android: 'sans-serif-medium' }), fontSize: 13, fontWeight: '600', color: t.primary },
   pfEmpty: { padding: 32, alignItems: 'center' },
   pfEmptyBtn: { marginTop: 18, backgroundColor: t.text, paddingHorizontal: 22, paddingVertical: 13, borderRadius: 22 },
   pfEmptyBtnText: { color: t.bg, fontFamily: Platform.select({ ios: 'System', android: 'sans-serif-medium' }), fontSize: 16, fontWeight: '600' },

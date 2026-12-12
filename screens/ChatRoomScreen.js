@@ -22,6 +22,7 @@ import { supabase, getSessionUser } from '../supabase';
 import { toPublicImageUrl } from '../utils/imageUrl';
 import { SkeletonBlock } from '../components/Skeleton';
 import { useTheme } from '../utils/theme';
+import { isOnline, lastSeenText } from '../utils/presence';
 import { NotificationService } from '../services/NotificationService';
 import * as Haptics from 'expo-haptics';
 import { isTransientError, withTimeout, withRetry } from '../utils/network';
@@ -65,6 +66,11 @@ export default function ChatRoomScreen({ route, navigation }) {
   const recipientInitial = ((recipientName || 'H').trim()[0] || 'H').toUpperCase();
   const [recipientPhone, setRecipientPhone] = useState(null);
   const [recipientRole, setRecipientRole] = useState(routeRole || null);
+  // Presence: last-seen of the other side drives the Online/last-seen line
+  // under their name. Refreshed on mount, touched by every incoming message.
+  const [recipientLastSeen, setRecipientLastSeen] = useState(null);
+  const recipientOnline = isOnline(recipientLastSeen);
+  const recipientPresence = lastSeenText(recipientLastSeen);
   const [recipientVehicle, setRecipientVehicle] = useState(moverVehicle || null);
   const [recipientCity, setRecipientCity] = useState(moverCity || null);
   // Listing details for reservation messages tagged with a property_id —
@@ -169,12 +175,13 @@ export default function ChatRoomScreen({ route, navigation }) {
     if (!participantB) markAvatarSettled('theirs');
     if (participantB) {
       Promise.race([
-        supabase.from('profiles').select('avatar_url, phone_number, first_name, last_name, role, business_name, vehicle_details, city').eq('id', participantB).single()
+        supabase.from('profiles').select('avatar_url, phone_number, first_name, last_name, role, business_name, vehicle_details, city, last_seen').eq('id', participantB).single()
           .then(({ data }) => {
             if (data) {
               setRecipientAvatar(data.avatar_url);
               setRecipientPhone(data.phone_number);
               setRecipientRole(data.role);
+              if (data.last_seen) setRecipientLastSeen(data.last_seen);
               if (data.vehicle_details) setRecipientVehicle(data.vehicle_details);
               if (data.city) setRecipientCity(data.city);
             }
@@ -203,6 +210,10 @@ export default function ChatRoomScreen({ route, navigation }) {
               if (prev.some(m => m.id === newMessage.id)) return prev;
               return [...prev, newMessage];
             });
+            // An incoming message proves the other side is active right now.
+            if (newMessage?.created_at && !sameId(newMessage.sender_id, userId)) {
+              setRecipientLastSeen(newMessage.created_at);
+            }
             
             if (!sameId(newMessage.sender_id, userId) && focusedRef.current) {
               markMessagesAsRead(activeConvId, userId);
@@ -678,6 +689,11 @@ export default function ChatRoomScreen({ route, navigation }) {
               <Text style={styles.headerTitle} numberOfLines={1}>
                 {recipientName || 'Hlala Chat'}
               </Text>
+              {!!recipientPresence && (
+                <Text style={[styles.headerSub, recipientOnline && styles.headerSubOnline]} numberOfLines={1}>
+                  {recipientPresence}
+                </Text>
+              )}
             </View>
           </TouchableOpacity>
 
@@ -960,11 +976,13 @@ const buildStyles = (t, dark) => StyleSheet.create({
     marginRight: 8,
   },
   headerAvatarWrap: { position: 'relative' },
-  headerAvatar: { width: 36, height: 36, borderRadius: 18, backgroundColor: t.tile },
-  headerAvatarFallback: { width: 36, height: 36, borderRadius: 18, backgroundColor: t.tile, justifyContent: 'center', alignItems: 'center' },
+  headerAvatar: { width: 36, height: 36, borderRadius: 18, backgroundColor: t.tile, borderWidth: 2, borderColor: '#0A84FF' },
+  headerAvatarFallback: { width: 36, height: 36, borderRadius: 18, backgroundColor: t.tile, justifyContent: 'center', alignItems: 'center', borderWidth: 2, borderColor: '#0A84FF' },
   headerAvatarText: { fontSize: 15, fontWeight: '600', color: t.text },
   headerTitleBox: { marginLeft: 10, flex: 1 },
   headerTitle: { fontSize: 17, fontWeight: '600', color: t.text },
+  headerSub: { fontSize: 12, color: t.sub, marginTop: 1 },
+  headerSubOnline: { color: '#34C759', fontWeight: '600' },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   actionIconBtn: { width: 40, height: 40, justifyContent: 'center', alignItems: 'center' },
   whatsappBtn: { 
@@ -1044,8 +1062,8 @@ const buildStyles = (t, dark) => StyleSheet.create({
   },
   chatList: { paddingHorizontal: 12, paddingVertical: 12 },
   msgWrapper: { marginBottom: 8, maxWidth: '86%', flexDirection: 'row', alignItems: 'flex-end', gap: 6 },
-  msgAvatar: { width: 28, height: 28, borderRadius: 14, backgroundColor: t.tile },
-  msgAvatarFallback: { justifyContent: 'center', alignItems: 'center' },
+  msgAvatar: { width: 28, height: 28, borderRadius: 14, backgroundColor: t.tile, borderWidth: 1.5, borderColor: '#0A84FF' },
+  msgAvatarFallback: { justifyContent: 'center', alignItems: 'center', borderWidth: 1.5, borderColor: '#0A84FF' },
   msgAvatarText: { fontSize: 13, fontWeight: '600', color: t.text },
   msgWrapperRight: { alignSelf: 'flex-end', alignItems: 'flex-end' },
   msgWrapperLeft: { alignSelf: 'flex-start', alignItems: 'flex-start' },

@@ -1123,7 +1123,7 @@ export default function AddListingScreen({ route, navigation }) {
       <View style={styles.bottomBar}>
         {!editItem && (
           <View style={styles.approvalBadge}>
-            <Ionicons name="time-outline" size={15} color={t.text} />
+            <Ionicons name="time" size={15} color={t.text} />
             <Text style={styles.bottomNote}>Goes live after approval</Text>
           </View>
         )}
@@ -1161,7 +1161,7 @@ const buildStyles = (t) => StyleSheet.create({
   // Composer — Threads style
   composerRow: { flexDirection: 'row', alignItems: 'stretch', marginBottom: 6 },
   composerAvatarCol: { alignItems: 'center', marginRight: 12 },
-  composerAvatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: t.tile, justifyContent: 'center', alignItems: 'center', overflow: 'hidden' },
+  composerAvatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: t.tile, justifyContent: 'center', alignItems: 'center', overflow: 'hidden', borderWidth: 2, borderColor: '#0A84FF' },
   composerThreadLine: { flex: 1, width: 2, borderRadius: 1, backgroundColor: t.hairline, marginTop: 8, minHeight: 24 },
   composerAvatarImg: { width: '100%', height: '100%' },
   composerInitial: { fontFamily: SYS_MED, fontSize: 16, fontWeight: '600', color: t.text },

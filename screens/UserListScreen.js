@@ -4,10 +4,22 @@ import { Ionicons, MaterialIcons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase, getSessionUser } from '../supabase';
 import { useTheme } from '../utils/theme';
+import { isOnline } from '../utils/presence';
 import { ChatRowSkeleton } from '../components/Skeleton';
+import { CardVideo } from '../components/ListingCard';
+import { toPublicImageUrl } from '../utils/imageUrl';
+import { useVideoPlayer, VideoView } from 'expo-video';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect } from '@react-navigation/native';
 import ThreadsButton from '../components/ThreadsButton';
 import * as Haptics from 'expo-haptics';
+
+// Requests tab: only the first REQUESTS_PAGE_SIZE people are shown, the rest
+// sit behind a "View more" button (batches of the same size).
+const REQUESTS_PAGE_SIZE = 20;
+// Pool of people fetched for the tab — sized so "View more" has somewhere to
+// go without pulling every profile on the server.
+const REQUESTS_POOL = 60;
 
 const sameId = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 const isMsgUnread = (m, userId) => {
@@ -16,19 +28,66 @@ const isMsgUnread = (m, userId) => {
   return !(m.is_read === true || m.is_read === 1 || String(m.is_read).toLowerCase() === 'true' || String(m.is_read) === '1');
 };
 
+// Community video: poster cover on top until the clip's first frame,
+// then the clip autoplays muted + loop underneath. Never a just-dark tile.
+function CommunityVideo({ uri, poster }) {
+  const [started, setStarted] = useState(false);
+  const player = useVideoPlayer(uri || null, (p) => {
+    p.loop = true;
+    p.muted = true;
+    p.volume = 0;
+    try { p.play(); } catch {}
+  });
+  useEffect(() => {
+    if (!player) return;
+    try {
+      player.muted = true;
+      player.volume = 0;
+      player.play();
+    } catch {}
+  }, [player]);
+  return (
+    <View style={StyleSheet.absoluteFill}>
+      <VideoView
+        player={player}
+        style={StyleSheet.absoluteFill}
+        contentFit="cover"
+        nativeControls={false}
+        fullscreenOptions={{ isFullscreenButtonHidden: true, variants: [] }}
+        allowsPictureInPicture={false}
+        onFirstFrameRender={() => setStarted(true)}
+      />
+      {!started ? (
+        <Image source={{ uri: toPublicImageUrl(poster) || poster }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+      ) : null}
+    </View>
+  );
+}
+
 export default function UserListScreen({ navigation }) {
-  const { t } = useTheme();
+  const { t, dark } = useTheme();
   const styles = useMemo(() => buildStyles(t), [t]);
   const [conversations, setConversations] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [currentUserId, setCurrentUserId] = useState(null);
+  const [myRole, setMyRole] = useState(null);
   const [unreadConversations, setUnreadConversations] = useState(new Set());
   const [connectPeople, setConnectPeople] = useState([]);
   const [connectingId, setConnectingId] = useState(null);
   const [activeTab, setActiveTab] = useState('inbox');
+  // How many people the Requests tab is currently showing (grows via "View more").
+  const [requestsVisible, setRequestsVisible] = useState(REQUESTS_PAGE_SIZE);
   const [unreadOnly, setUnreadOnly] = useState(false);
+  // Reserves (rental applications): mine as tenant + received as owner.
+  const [reservesMine, setReservesMine] = useState([]);
+  const [reservesReceived, setReservesReceived] = useState([]);
+  const [reservesLoading, setReservesLoading] = useState(false);
+  const [reserveBusyId, setReserveBusyId] = useState(null);
+  // Listing status per property id (approved rows only) — decides whether an
+  // approved request still holds the house (Unreserve) or already let go.
+  const [propStatuses, setPropStatuses] = useState({});
   // Pinned chats (long-press a row): ids, newest pin first. Phone is the
   // source of truth; the server write is best-effort (see migration).
   const [pinnedChats, setPinnedChats] = useState([]);
@@ -90,6 +149,17 @@ export default function UserListScreen({ navigation }) {
         return;
       }
       setCurrentUserId(user.id);
+      // Role drives the reserves tab label: tenants see "My Requests",
+      // receivers (agent/landlord/mover/admin) keep "Reserves".
+      supabase
+        .from('profiles')
+        .select('role')
+        .eq('id', user.id)
+        .maybeSingle()
+        .then(({ data }) => {
+          if (data?.role) setMyRole(String(data.role).toLowerCase());
+        })
+        .catch(() => {});
       // Restore pinned chats for the pin-first sort below.
       try {
         const rawPins = await AsyncStorage.getItem(`pinned_chats_${user.id}`);
@@ -115,6 +185,7 @@ export default function UserListScreen({ navigation }) {
       // Supabase-first: fetch live rows. The cache is written on success
       // and read only when the network fails (catch path below).
       await fetchConversations(user.id);
+      fetchReserves(user.id).catch(() => {});
     } catch (e) {
       console.log('Error during chat init:', e?.message || e);
       // Offline fallback: last cached list (only read when the DB fails).
@@ -146,6 +217,97 @@ export default function UserListScreen({ navigation }) {
     }
   };
 
+  const fetchReserves = async (userId) => {
+    if (!userId) return;
+    setReservesLoading(true);
+    try {
+      const [mineRes, recvRes] = await Promise.all([
+        supabase.from('applications').select('*').eq('applicant_id', userId),
+        supabase.from('applications').select('*'),
+      ]);
+      const mine = Array.isArray(mineRes?.data) ? mineRes.data : [];
+      const received = (Array.isArray(recvRes?.data) ? recvRes.data : [])
+        .filter((r) => String(r.applicant_id || '') !== String(userId));
+      setReservesMine(mine);
+      setReservesReceived(received);
+      // Approved rows need the live listing status: only a listing still at
+      // 'reserved' can be unreserved (one already freed shows as Available).
+      const approvedPropIds = [...new Set(
+        [...mine, ...received]
+          .filter((r) => String(r.status || '').toLowerCase() === 'approved' && r.property_id)
+          .map((r) => String(r.property_id))
+      )];
+      if (approvedPropIds.length) {
+        supabase.from('properties').select('id, status').in('id', approvedPropIds)
+          .then(({ data }) => {
+            if (!Array.isArray(data)) return;
+            const map = {};
+            data.forEach((p) => { map[String(p.id)] = p.status; });
+            setPropStatuses((prev) => ({ ...prev, ...map }));
+          })
+          .catch(() => {});
+      }
+    } catch (e) {
+      console.log('Error loading reserves:', e?.message || e);
+    } finally {
+      setReservesLoading(false);
+    }
+  };
+
+  const updateReserveStatus = async (appId, status, confirmTitle, confirmMsg) => {
+    if (!appId || reserveBusyId) return;
+    const doIt = async () => {
+      setReserveBusyId(String(appId));
+      try {
+        const { error } = await supabase.from('applications').update({ status }).eq('id', appId);
+        if (error) throw error;
+        const user = await getSessionUser();
+        if (user) await fetchReserves(user.id);
+      } catch (e) {
+        Alert.alert('Could not update', e?.message || 'Please try again.');
+      } finally {
+        setReserveBusyId(null);
+      }
+    };
+    if (confirmTitle) {
+      Alert.alert(confirmTitle, confirmMsg || '', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Confirm', onPress: doIt },
+      ]);
+    } else {
+      await doIt();
+    }
+  };
+
+  // Approved request stays approved — only the hold on the house is released
+  // (listing back to 'available'). Matches the server's approve path, which
+  // flips properties.status without touching the application row.
+  const unreserveListing = (app) => {
+    if (!app?.property_id || reserveBusyId) return;
+    Alert.alert(
+      'Unreserve listing?',
+      'The house goes back on the market for other tenants. This request stays approved.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Unreserve', onPress: async () => {
+            setReserveBusyId(String(app.id));
+            try {
+              const { error } = await supabase
+                .from('properties')
+                .update({ status: 'available' })
+                .eq('id', app.property_id);
+              if (error) throw error;
+              setPropStatuses((prev) => ({ ...prev, [String(app.property_id)]: 'available' }));
+            } catch (e) {
+              Alert.alert('Could not unreserve', e?.message || 'Please try again.');
+            } finally {
+              setReserveBusyId(null);
+            }
+        }},
+      ]
+    );
+  };
+
   const fetchConversations = async (userId) => {
     const [convRes, peopleRes] = await Promise.all([
       supabase
@@ -160,9 +322,9 @@ export default function UserListScreen({ navigation }) {
         .order('last_message_at', { ascending: false }),
       supabase
         .from('profiles')
-        .select('id, first_name, last_name, business_name, avatar_url, role, city')
+        .select('id, first_name, last_name, business_name, avatar_url, role, city, last_seen')
         .neq('id', userId)
-        .limit(40),
+        .limit(100),
     ]);
     const data = convRes.data;
     const profileRows = peopleRes.data || [];
@@ -177,7 +339,7 @@ export default function UserListScreen({ navigation }) {
     const suggestions = profileRows.filter(person => {
       const id = String(person.id || '');
       return id && id !== String(userId) && !chattedWith.has(id) && !connectedIdsRef.current.has(id);
-    }).slice(0, 10);
+    }).slice(0, REQUESTS_POOL);
     setConnectPeople(suggestions);
     if (data) {
       // Bold = server unread_count OR any incoming message not yet read.
@@ -194,10 +356,12 @@ export default function UserListScreen({ navigation }) {
       try {
         const { data: notifs } = await supabase
           .from('notifications')
-          .select('reference_id, data, actor_id')
+          .select('reference_id, data, actor_id, type')
           .eq('user_id', userId)
           .eq('is_read', false);
         (Array.isArray(notifs) ? notifs : []).forEach((n) => {
+          // Match alerts were removed product-wide — never bold for them.
+          if (n?.type === 'search_match' || n?.type === 'property_match') return;
           const senderId = n?.actor_id || n?.data?.senderId || n?.data?.sender_id || null;
           if (senderId && sameId(senderId, userId)) return;
           const key = n?.data?.conversationId || n?.data?.conversation_id || n?.reference_id || null;
@@ -382,9 +546,14 @@ export default function UserListScreen({ navigation }) {
 
   const totalUnreadCount = unreadConversations.size;
 
+  // Requests tab window: show the first 20 people, "View more" grows it in
+  // batches of the same size until the whole pool is on screen.
+  const visiblePeople = connectPeople.slice(0, requestsVisible);
+  const hiddenPeople = connectPeople.length - visiblePeople.length;
+
   return (
     <View style={styles.container}>
-      <StatusBar barStyle={t.statusBar} backgroundColor={t.bg} />
+      <StatusBar barStyle={t.statusBar} />
 
       {/* Threads header: big title + compose */}
       <View style={styles.header}>
@@ -400,6 +569,7 @@ export default function UserListScreen({ navigation }) {
             onPress={() => {
               try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); } catch (_) {}
               setActiveTab('requests');
+              setRequestsVisible(REQUESTS_PAGE_SIZE);
             }}
             activeOpacity={0.7}
             accessibilityRole="button"
@@ -423,7 +593,7 @@ export default function UserListScreen({ navigation }) {
       {/* Search */}
       <View style={styles.searchSection}>
         <View style={styles.searchBar}>
-          <Ionicons name="search-outline" size={20} color={t.sub} />
+          <Ionicons name="search" size={20} color={t.sub} />
           <TextInput
             placeholder="Search"
             placeholderTextColor={t.sub}
@@ -452,22 +622,29 @@ export default function UserListScreen({ navigation }) {
           accessibilityRole="button"
           accessibilityLabel="Unread only"
         >
-          <Ionicons name="options-outline" size={20} color={unreadOnly ? t.bg : t.text} />
+          <Ionicons name="options" size={20} color={unreadOnly ? t.bg : t.text} />
         </TouchableOpacity>
-        {['inbox', 'requests'].map(tab => {
-          const active = activeTab === tab;
+        {[
+          { id: 'inbox', label: 'Inbox' },
+          { id: 'reserves', label: `${myRole === 'tenant' ? 'My Requests' : 'Reserves'}${reservesMine.length + reservesReceived.length > 0 ? ` (${reservesMine.length + reservesReceived.length})` : ''}` },
+          { id: 'requests', label: 'Requests' },
+        ].map(tab => {
+          const active = activeTab === tab.id;
           return (
             <TouchableOpacity
-              key={tab}
+              key={tab.id}
               style={[styles.tabPill, active && styles.tabPillActive]}
               onPress={() => {
                 try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); } catch (_) {}
-                setActiveTab(tab);
+                setActiveTab(tab.id);
+                // Fresh window every time the tab (re)opens.
+                setRequestsVisible(REQUESTS_PAGE_SIZE);
+                if (tab.id === 'reserves' && currentUserId) fetchReserves(currentUserId).catch(() => {});
               }}
               activeOpacity={0.7}
             >
               <Text style={[styles.tabText, active && styles.tabTextActive]}>
-                {tab === 'inbox' ? 'Inbox' : 'Requests'}
+                {tab.label}
               </Text>
             </TouchableOpacity>
           );
@@ -495,6 +672,7 @@ export default function UserListScreen({ navigation }) {
           <>
             {activeTab === 'inbox' ? (
             <>
+            {/* Community removed from inbox. */}
             {/* Threads-style conversation list */}
             {filteredConversations.length > 0 &&
               filteredConversations.map((c) => {
@@ -504,6 +682,7 @@ export default function UserListScreen({ navigation }) {
                 // "... Freight ...") must never stand in for the person.
                 const personalName = `${c.otherProfile?.first_name || ''} ${c.otherProfile?.last_name || ''}`.trim();
                 const displayName = personalName || c.otherProfile?.business_name || 'Hlala User';
+                const otherOnline = isOnline(c.otherProfile?.last_seen);
 
                 return (
                   <View
@@ -525,6 +704,7 @@ export default function UserListScreen({ navigation }) {
                             </Text>
                           </View>
                         )}
+                        {otherOnline && <View style={styles.presenceDot} />}
                       </View>
                     </TouchableOpacity>
 
@@ -575,7 +755,7 @@ export default function UserListScreen({ navigation }) {
             {filteredConversations.length === 0 && (
               <View style={styles.emptyWrap}>
                 <View style={styles.emptyIconCircle}>
-                  <Ionicons name="chatbubbles-outline" size={36} color={t.sub} />
+                  <Ionicons name="chatbubbles" size={36} color={t.sub} />
                 </View>
                 <Text style={styles.emptyTitle}>No Messages Found</Text>
                 <Text style={styles.emptySubtitle}>
@@ -584,10 +764,142 @@ export default function UserListScreen({ navigation }) {
               </View>
             )}
             </>
+            ) : activeTab === 'reserves' ? (
+            <>
+            {reservesLoading && reservesMine.length === 0 && reservesReceived.length === 0 ? (
+              <View style={{ alignItems: 'center', paddingVertical: 16 }}>
+                <ActivityIndicator size="small" color={t.text} />
+              </View>
+            ) : null}
+            {(() => {
+              const pendingRecv = reservesReceived.filter(a => String(a.status || '').toLowerCase() === 'pending');
+              const decidedRecv = reservesReceived.filter(a => String(a.status || '').toLowerCase() !== 'pending');
+              const total = reservesMine.length + reservesReceived.length;
+              if (total === 0 && !reservesLoading) {
+                return (
+                  <View style={styles.emptyWrap}>
+                    <View style={styles.emptyIconCircle}>
+                      <Ionicons name="calendar" size={36} color={t.sub} />
+                    </View>
+                    <Text style={styles.emptyTitle}>No reserves yet</Text>
+                    <Text style={styles.emptySubtitle}>Tap Reserve Now on a listing to start one — no chat needed.</Text>
+                  </View>
+                );
+              }
+              const badgeColor = (s) => {
+                const v = String(s || 'pending').toLowerCase();
+                return v === 'approved' ? '#16a34a' : v === 'rejected' ? '#dc2626' : v === 'withdrawn' ? '#6b7280' : '#2563eb';
+              };
+              const renderReserve = (a, mine) => {
+                const st = String(a.status || 'pending');
+                const bc = badgeColor(st);
+                const title = a.property_title || a.properties?.title || 'Property';
+                const city = a.city || a.properties?.city || '';
+                const busy = reserveBusyId === String(a.id);
+                const pending = st.toLowerCase() === 'pending';
+                const approved = st.toLowerCase() === 'approved';
+                return (
+                  <View key={String(a.id)} style={styles.chatRow}>
+                    <View style={styles.avatarPlaceholder}>
+                      <Ionicons name="calendar" size={22} color={t.text} />
+                    </View>
+                    <View style={styles.chatInfo}>
+                      <View style={styles.chatHeaderRow}>
+                        <Text style={styles.chatName} numberOfLines={1}>{title}</Text>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: bc, backgroundColor: `${bc}1a`, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 }}>
+                          {st.toUpperCase()}
+                        </Text>
+                      </View>
+                      <Text style={styles.chatSnippet} numberOfLines={1}>
+                        {mine ? 'You applied' : `From: ${a.applicant_name || 'tenant'}`}{city ? ` • ${city}` : ''}
+                        {!mine && approved && a.property_id && propStatuses[String(a.property_id)]
+                          ? ` • ${propStatuses[String(a.property_id)] === 'reserved' ? 'Reserved' : 'Available'}`
+                          : ''}
+                      </Text>
+                      <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                        {a.property_id ? (
+                          <TouchableOpacity
+                            onPress={() => navigation.navigate('Detail', { propertyId: a.property_id })}
+                            activeOpacity={0.7}
+                            style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 999, borderWidth: 1, borderColor: t.hairline }}
+                          >
+                            <Text style={{ fontSize: 13, fontWeight: '600', color: t.text }}>View house</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                        {!mine && pending ? (
+                          <>
+                            <TouchableOpacity
+                              onPress={() => updateReserveStatus(a.id, 'approved', 'Approve reservation?', 'The house becomes unavailable to others.')}
+                              disabled={busy}
+                              activeOpacity={0.7}
+                              style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 999, backgroundColor: t.text, opacity: busy ? 0.6 : 1 }}
+                            >
+                              <Text style={{ fontSize: 13, fontWeight: '700', color: t.bg }}>{busy ? 'Saving…' : 'Approve'}</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              onPress={() => updateReserveStatus(a.id, 'rejected', 'Decline reservation?', 'The tenant will be notified.')}
+                              disabled={busy}
+                              activeOpacity={0.7}
+                              style={{ paddingVertical: 6, paddingHorizontal: 12 }}
+                            >
+                              <Text style={{ fontSize: 13, fontWeight: '600', color: '#dc2626' }}>Decline</Text>
+                            </TouchableOpacity>
+                          </>
+                        ) : null}
+                        {mine && pending ? (
+                          <TouchableOpacity
+                            onPress={() => updateReserveStatus(a.id, 'withdrawn', 'Withdraw request?', 'Your reservation request will be cancelled.')}
+                            disabled={busy}
+                            activeOpacity={0.7}
+                            style={{ paddingVertical: 6, paddingHorizontal: 4 }}
+                          >
+                            <Text style={{ fontSize: 13, fontWeight: '600', color: '#dc2626' }}>{busy ? 'Saving…' : 'Withdraw'}</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                        {!mine && approved && a.property_id && propStatuses[String(a.property_id)] === 'reserved' ? (
+                          <TouchableOpacity
+                            onPress={() => unreserveListing(a)}
+                            disabled={busy}
+                            activeOpacity={0.7}
+                            style={{ paddingVertical: 6, paddingHorizontal: 12, borderRadius: 999, borderWidth: 1, borderColor: '#0A84FF', opacity: busy ? 0.6 : 1 }}
+                          >
+                            <Text style={{ fontSize: 13, fontWeight: '700', color: '#0A84FF' }}>{busy ? 'Saving…' : 'Unreserve'}</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
+                    </View>
+                  </View>
+                );
+              };
+              return (
+                <>
+                  {pendingRecv.length > 0 ? (
+                    <>
+                      <Text style={styles.sectionTitle}>Needs your decision</Text>
+                      {pendingRecv.map(a => renderReserve(a, false))}
+                    </>
+                  ) : null}
+                  {reservesMine.length > 0 ? (
+                    <>
+                      <Text style={styles.sectionTitle}>My requests</Text>
+                      {reservesMine.map(a => renderReserve(a, true))}
+                    </>
+                  ) : null}
+                  {decidedRecv.length > 0 ? (
+                    <>
+                      <Text style={styles.sectionTitle}>Decided</Text>
+                      {decidedRecv.map(a => renderReserve(a, false))}
+                    </>
+                  ) : null}
+                </>
+              );
+            })()}
+            </>
             ) : (
             <>
             {connectPeople.length > 0 ? (
-              connectPeople.map(person => {
+              <>
+              {visiblePeople.map(person => {
                 const personName = `${person.first_name || ''} ${person.last_name || ''}`.trim() || person.business_name || 'Hlala member';
                 const isConnecting = connectingId === String(person.id);
                 return (
@@ -596,13 +908,16 @@ export default function UserListScreen({ navigation }) {
                       onPress={() => navigation.navigate('PublicProfile', { userId: person.id })}
                       activeOpacity={0.7}
                     >
-                      {person.avatar_url ? (
-                        <Image source={{ uri: person.avatar_url }} style={styles.avatar} />
-                      ) : (
-                        <View style={styles.avatarPlaceholder}>
-                          <Text style={styles.avatarInitial}>{(personName.charAt(0) || 'H').toUpperCase()}</Text>
-                        </View>
-                      )}
+                      <View style={styles.avatarContainer}>
+                        {person.avatar_url ? (
+                          <Image source={{ uri: person.avatar_url }} style={styles.avatar} />
+                        ) : (
+                          <View style={styles.avatarPlaceholder}>
+                            <Text style={styles.avatarInitial}>{(personName.charAt(0) || 'H').toUpperCase()}</Text>
+                          </View>
+                        )}
+                        {isOnline(person.last_seen) && <View style={styles.presenceDot} />}
+                      </View>
                     </TouchableOpacity>
                     <View style={styles.chatInfo}>
                       <Text style={styles.chatName} numberOfLines={1}>{personName}</Text>
@@ -617,11 +932,22 @@ export default function UserListScreen({ navigation }) {
                     />
                   </View>
                 );
-              })
+              })}
+              {hiddenPeople > 0 && (
+                <View style={styles.viewMoreWrap}>
+                  <ThreadsButton
+                    title={`View more (${hiddenPeople} more)`}
+                    variant="muted"
+                    size="sm"
+                    onPress={() => setRequestsVisible(v => v + REQUESTS_PAGE_SIZE)}
+                  />
+                </View>
+              )}
+              </>
             ) : (
               <View style={styles.emptyWrap}>
                 <View style={styles.emptyIconCircle}>
-                  <Ionicons name="people-outline" size={36} color={t.sub} />
+                  <Ionicons name="people" size={36} color={t.sub} />
                 </View>
                 <Text style={styles.emptyTitle}>No requests</Text>
                 <Text style={styles.emptySubtitle}>New people you can message will appear here.</Text>
@@ -721,6 +1047,27 @@ const buildStyles = (t) => StyleSheet.create({
   unreadCountText: { fontSize: 13, color: t.sub, marginLeft: 4 },
 
   list: { paddingBottom: 120, paddingTop: 4 },
+
+  // Community (pinned above the Inbox list) — mirrors the Home Community section
+  commWrap: { paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.hairline, marginBottom: 4 },
+  commHeader: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 12 },
+  commOverline: { fontSize: 12, fontWeight: '700', color: '#2563EB', textTransform: 'uppercase', letterSpacing: 0.6 },
+  commTitle: { fontSize: 22, fontWeight: '800', marginTop: 4, letterSpacing: -0.2 },
+  commDesc: { fontSize: 15, marginTop: 6, lineHeight: 21 },
+  commStoriesRow: { paddingHorizontal: 16, gap: 10 },
+  commStory: { width: 212, height: 282, borderRadius: 22, overflow: 'hidden', position: 'relative', backgroundColor: '#111111', shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 5 },
+  commStoryFeatured: { width: 250, height: 302 },
+  commStoryTop: { position: 'absolute', top: 12, left: 12, right: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  commPlay: { width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.94)', alignItems: 'center', justifyContent: 'center' },
+  commDuration: { color: '#FFFFFF', backgroundColor: 'rgba(0,0,0,0.52)', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, fontSize: 11, fontWeight: '800' },
+  commStoryContent: { position: 'absolute', left: 14, right: 14, bottom: 14 },
+  commLabel: { color: 'rgba(255,255,255,0.78)', fontSize: 11, fontWeight: '800', letterSpacing: 0.7, textTransform: 'uppercase' },
+  commStoryTitle: { color: '#FFFFFF', fontSize: 20, fontWeight: '800', lineHeight: 24, marginTop: 4, textShadowColor: 'rgba(0,0,0,0.55)', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 5 },
+  commStatsWrap: { flexDirection: 'row', gap: 10, paddingHorizontal: 16, marginTop: 14 },
+  commStat: { flex: 1, borderRadius: 18, padding: 12, shadowColor: '#000', shadowOpacity: 0.08, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 3 },
+  commStatIcon: { width: 34, height: 34, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginBottom: 10 },
+  commStatValue: { fontSize: 22, fontWeight: '900', lineHeight: 24 },
+  commStatLabel: { fontSize: 11, fontWeight: '600', marginTop: 2 },
   connectSection: { paddingTop: 24, paddingBottom: 20 },
   connectHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, marginBottom: 12 },
   connectTitle: { fontSize: 19, fontWeight: '700', color: t.text },
@@ -744,6 +1091,9 @@ const buildStyles = (t) => StyleSheet.create({
     letterSpacing: 0.5,
     marginLeft: 4,
   },
+
+  // "View more" expander under the Requests list
+  viewMoreWrap: { alignItems: 'center', paddingVertical: 12, paddingHorizontal: 16 },
 
   // Grouped Card Container
   groupedCard: {
@@ -773,8 +1123,20 @@ const buildStyles = (t) => StyleSheet.create({
     borderBottomColor: t.hairline,
   },
   avatarContainer: { position: 'relative' },
-  avatar: { width: 56, height: 56, borderRadius: 28 },
-  avatarPlaceholder: { width: 56, height: 56, borderRadius: 28, justifyContent: 'center', alignItems: 'center', backgroundColor: t.tile },
+  // Online presence dot (bottom-right of the avatar).
+  presenceDot: {
+    position: 'absolute',
+    right: 1,
+    bottom: 1,
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    backgroundColor: '#34C759',
+    borderWidth: 2,
+    borderColor: t.card,
+  },
+  avatar: { width: 56, height: 56, borderRadius: 28, borderWidth: 2, borderColor: '#0A84FF' },
+  avatarPlaceholder: { width: 56, height: 56, borderRadius: 28, justifyContent: 'center', alignItems: 'center', backgroundColor: t.tile, borderWidth: 2, borderColor: '#0A84FF' },
   avatarInitial: { fontSize: 22, fontWeight: '700', color: t.text },
   
   chatInfo: { flex: 1, marginLeft: 12, marginRight: 8 },

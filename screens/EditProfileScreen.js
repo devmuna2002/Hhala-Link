@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { View, Text, StyleSheet, Platform, TouchableOpacity, ScrollView, TextInput, Image, Alert, ActivityIndicator, KeyboardAvoidingView } from 'react-native';
+import { View, Text, StyleSheet, Platform, TouchableOpacity, ScrollView, TextInput, Image, Alert, ActivityIndicator, KeyboardAvoidingView, Modal, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -39,6 +39,9 @@ export default function EditProfileScreen({ navigation }) {
   const [avatarUrl, setAvatarUrl] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [uploadPct, setUploadPct] = useState(0);
+  // Picked-but-not-saved photo: cropping in the OS picker only previews —
+  // nothing uploads until "Use photo" is tapped.
+  const [pendingAvatarUri, setPendingAvatarUri] = useState(null);
 
   // Mover vehicle details
   const [role, setRole] = useState(null);
@@ -84,6 +87,11 @@ export default function EditProfileScreen({ navigation }) {
           setVehicleModel(vd.model || '');
           setVehicleReg(vd.registration || '');
           setVehiclePhotos(Array.isArray(data.vehicle_photos) ? data.vehicle_photos : []);
+        } else if (data.role === 'agent' || data.role === 'landlord') {
+          // Agents list under their business name — editable here so a
+          // verified agent can complete their public profile after approval.
+          setBusinessName(data.business_name || '');
+          setMoverCity(data.city || '');
         }
       }
     } catch (error) {
@@ -169,9 +177,25 @@ export default function EditProfileScreen({ navigation }) {
     }
 
     if (!result.canceled) {
-      uploadImage(result.assets[0].uri);
+      // Preview only — the OS crop screen is NOT a save. Upload happens
+      // in confirmPhoto() after the user taps "Use photo".
+      setPendingAvatarUri(result.assets[0].uri);
     }
   }
+
+  const discardPendingPhoto = () => {
+    if (uploading) return;
+    setPendingAvatarUri(null);
+  };
+
+  const confirmPhoto = async () => {
+    if (!pendingAvatarUri || uploading) return;
+    const uri = pendingAvatarUri;
+    // Keep the preview visible while saving so the loader on the
+    // "Use photo" button is actually seen — dismiss only on success.
+    const ok = await uploadImage(uri);
+    if (ok) setPendingAvatarUri(null);
+  };
 
   async function uploadImage(uri) {
     try {
@@ -250,12 +274,36 @@ export default function EditProfileScreen({ navigation }) {
 
       setAvatarUrl(finalAvatarUrl);
       setUploadPct(100);
+      // Upload IS the save: persist the new URL immediately so "Use photo"
+      // truly saves the picture. The header Save button still saves
+      // name/phone/bio, but the photo no longer depends on it — cropping
+      // alone never saved, uploading now does.
+      try {
+        const { error: persistError } = await supabase
+          .from('profiles')
+          .upsert(
+            { id: user.id, avatar_url: finalAvatarUrl, updated_at: new Date().toISOString() },
+            { onConflict: 'id' }
+          );
+        if (persistError) throw persistError;
+      } catch (persistErr) {
+        console.log('[EditProfile] Avatar URL persist failed:', persistErr?.message || persistErr);
+        Alert.alert(
+          'Photo Uploaded',
+          'Your photo uploaded, but we could not save it to your profile. Please tap Save at the top to finish.'
+        );
+        // The photo itself uploaded — close the preview so the header
+        // Save can finish the persist instead of retrying the upload.
+        return true;
+      }
+      return true;
     } catch (error) {
       console.error('Final upload catch:', error);
       Alert.alert(
         'Upload Failed',
         error?.message || 'Could not save image. Please verify your photo and try again.'
       );
+      return false;
     } finally {
       setUploading(false);
     }
@@ -309,6 +357,10 @@ export default function EditProfileScreen({ navigation }) {
         updates.city = moverCity.trim();
         updates.vehicle_details = { type: vehicleType, model: vehicleModel.trim(), registration: vehicleReg.trim().toUpperCase() };
         updates.vehicle_photos = vehiclePhotos;
+      } else if (role === 'agent' || role === 'landlord') {
+        // Optional (never blocking): tenants see these on the public profile.
+        updates.business_name = businessName.trim() || null;
+        updates.city = moverCity.trim() || null;
       }
 
       const { error } = await supabase
@@ -381,7 +433,7 @@ export default function EditProfileScreen({ navigation }) {
             disabled={uploading}
             activeOpacity={0.7}
           >
-            <Ionicons name="image-outline" size={17} color={t.text} style={{ marginRight: 7 }} />
+            <Ionicons name="image" size={17} color={t.text} style={{ marginRight: 7 }} />
             <Text style={styles.changePhotoText}>{uploading ? `Uploading… ${uploadPct}%` : 'Change photo'}</Text>
           </TouchableOpacity>
         </View>
@@ -428,6 +480,35 @@ export default function EditProfileScreen({ navigation }) {
             maxLength={300}
           />
         </View>
+
+        {(role === 'agent' || role === 'landlord') && (
+          <>
+            <View style={styles.sectionDivider}>
+              <Ionicons name="business" size={18} color={t.text} />
+              <Text style={styles.sectionTitle}>Agent Profile</Text>
+            </View>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.label}>Business / Agency Name</Text>
+              <TextInput
+                style={styles.input}
+                value={businessName}
+                onChangeText={setBusinessName}
+                placeholder="e.g. Harare Prime Properties"
+              />
+            </View>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.label}>Operating City</Text>
+              <TextInput
+                style={styles.input}
+                value={moverCity}
+                onChangeText={setMoverCity}
+                placeholder="e.g. Harare"
+              />
+            </View>
+          </>
+        )}
 
         {role === 'mover' && (
           <>
@@ -520,6 +601,48 @@ export default function EditProfileScreen({ navigation }) {
           </>
         )}
       </ScrollView>
+
+      {/* Photo preview: crop result is shown here — "Use photo" uploads,
+          Retake re-opens the picker, ✕ discards. Nothing saves before.
+          While uploading, the primary button shows a loader ("Saving…")
+          and both actions are disabled so the preview can't be dismissed
+          mid-upload. */}
+      <Modal visible={!!pendingAvatarUri} transparent animationType="fade" onRequestClose={discardPendingPhoto}>
+        <View style={styles.previewOverlay}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={uploading ? undefined : discardPendingPhoto} />
+          <View style={styles.previewCard}>
+            <Text style={styles.previewTitle}>New profile photo</Text>
+            {pendingAvatarUri ? (
+              <Image source={{ uri: pendingAvatarUri }} style={styles.previewImage} />
+            ) : null}
+            <View style={styles.previewActions}>
+              <TouchableOpacity
+                style={[styles.previewGhostBtn, uploading && styles.previewBtnDisabled]}
+                onPress={() => { setPendingAvatarUri(null); pickImage(); }}
+                activeOpacity={0.7}
+                disabled={uploading}
+              >
+                <Text style={styles.previewGhostText}>Retake</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.previewPrimaryBtn, uploading && styles.previewBtnDisabled]}
+                onPress={confirmPhoto}
+                activeOpacity={0.85}
+                disabled={uploading}
+              >
+                {uploading ? (
+                  <>
+                    <ActivityIndicator size="small" color={t.bg} style={{ marginRight: 8 }} />
+                    <Text style={styles.previewPrimaryText}>Saving… {uploadPct}%</Text>
+                  </>
+                ) : (
+                  <Text style={styles.previewPrimaryText}>Use photo</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -560,6 +683,16 @@ const buildStyles = (t) => StyleSheet.create({
   avatarHint: { fontFamily: SYS, fontSize: 13, color: t.sub, marginBottom: 10 },
   changePhotoBtn: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: t.hairline, borderRadius: 20, paddingHorizontal: 18, paddingVertical: 10 },
   changePhotoText: { fontFamily: SYS_MED, color: t.text, fontSize: 15, fontWeight: '600' },
+  previewOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 32 },
+  previewCard: { width: '100%', maxWidth: 320, backgroundColor: t.card, borderRadius: 20, padding: 20, alignItems: 'center' },
+  previewTitle: { fontFamily: SYS_MED, fontSize: 17, fontWeight: '700', color: t.text, marginBottom: 14 },
+  previewImage: { width: 180, height: 180, borderRadius: 90, backgroundColor: t.tile },
+  previewActions: { flexDirection: 'row', marginTop: 18, gap: 10 },
+  previewBtnDisabled: { opacity: 0.75 },
+  previewGhostBtn: { flex: 1, paddingVertical: 13, borderRadius: 14, backgroundColor: t.input, alignItems: 'center', justifyContent: 'center', flexDirection: 'row' },
+  previewGhostText: { fontFamily: SYS_MED, fontSize: 15, fontWeight: '600', color: t.text },
+  previewPrimaryBtn: { flex: 1, paddingVertical: 13, borderRadius: 14, backgroundColor: t.text, alignItems: 'center', justifyContent: 'center', flexDirection: 'row' },
+  previewPrimaryText: { fontFamily: SYS_MED, fontSize: 15, fontWeight: '700', color: t.bg },
   inputGroup: { marginBottom: 20 },
   label: { fontFamily: SYS, fontSize: 13, color: t.sub, marginBottom: 8 },
   input: { backgroundColor: t.input, height: 52, borderRadius: 12, paddingHorizontal: 16, fontFamily: SYS, fontSize: 16, color: t.text },

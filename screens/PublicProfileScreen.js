@@ -7,6 +7,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import { supabase, getSessionUser } from '../supabase';
 import { useTheme } from '../utils/theme';
+import { isOnline, lastSeenText } from '../utils/presence';
 import ListingCard from '../components/ListingCard';
 import { emitFeedScroll } from '../utils/feedScroll';
 import ThreadsButton from '../components/ThreadsButton';
@@ -34,6 +35,7 @@ export default function PublicProfileScreen({ route, navigation }) {
   const [savedIds, setSavedIds] = useState([]);
   const [meId, setMeId] = useState(null);
   const [viewerPrivileged, setViewerPrivileged] = useState(false);
+  const [viewerIsAdmin, setViewerIsAdmin] = useState(false);
   const [statusFilter, setStatusFilter] = useState('all');
 
   const lastFeedY = useRef(0);
@@ -53,6 +55,7 @@ export default function PublicProfileScreen({ route, navigation }) {
     try {
       const me = await getSessionUser();
       setMeId(me?.id || null);
+      setViewerIsAdmin(false);
       // Admins, agents and landlords see ALL of this user's listings
       // (including pending / rejected); everyone else sees live ones only.
       let privileged = !!(me && me.id === userId);
@@ -67,6 +70,7 @@ export default function PublicProfileScreen({ route, navigation }) {
         privileged = viewerRole === 'admin' || viewerRole === 'agent' || viewerRole === 'landlord';
       }
       setViewerPrivileged(privileged);
+      setViewerIsAdmin(viewerRole === 'admin');
 
       let propsQuery = supabase
         .from('properties')
@@ -78,7 +82,7 @@ export default function PublicProfileScreen({ route, navigation }) {
       const [{ data: prof }, { data: props }] = await Promise.all([
         supabase
           .from('profiles')
-          .select('id, first_name, last_name, business_name, avatar_url, role, city, bio')
+          .select('id, first_name, last_name, business_name, avatar_url, role, city, bio, approval_status, last_seen')
           .eq('id', userId)
           .maybeSingle(),
         propsQuery,
@@ -142,6 +146,17 @@ export default function PublicProfileScreen({ route, navigation }) {
   const displayName = profile?.business_name || fullName || 'Hlala Link Agent';
   const initials = (fullName || displayName).split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase() || 'HL';
 
+  // Draft until approved: pending/rejected agents & movers are visible only
+  // to themselves and admins. Anyone else gets an "under review" card —
+  // never the profile, listings, or message button.
+  const isSelf = !!(meId && profile && String(meId).toLowerCase() === String(profile.id).toLowerCase());
+  const profileRole = String(profile?.role || '').toLowerCase();
+  const isDraftProfile = !!profile
+    && (profileRole === 'agent' || profileRole === 'mover')
+    && profile.approval_status !== 'approved'
+    && !isSelf
+    && !viewerIsAdmin;
+
   // Privileged viewers can slice this user's listings by status.
   const STATUS_FILTERS = ['all', 'available', 'pending', 'rejected'];
   const visibleListings = !viewerPrivileged || statusFilter === 'all'
@@ -151,7 +166,7 @@ export default function PublicProfileScreen({ route, navigation }) {
 
   return (
     <View style={styles.root}>
-      <StatusBar barStyle={t.statusBar} backgroundColor={t.bg} />
+      <StatusBar barStyle={t.statusBar} />
       <View style={styles.header}>
         <TouchableOpacity
           onPress={() => (navigation.canGoBack() ? navigation.goBack() : navigation.navigate('Main'))}
@@ -176,6 +191,14 @@ export default function PublicProfileScreen({ route, navigation }) {
           <Ionicons name="person" size={48} color="#D1D1D6" />
           <Text style={styles.emptyTitle}>Profile not found</Text>
           <Text style={styles.emptySub}>This profile link is invalid or was removed.</Text>
+        </View>
+      ) : isDraftProfile ? (
+        <View style={styles.center}>
+          <View style={styles.draftAvatar}>
+            <Ionicons name="shield-checkmark" size={30} color={t.sub} />
+          </View>
+          <Text style={styles.emptyTitle}>Under review</Text>
+          <Text style={styles.emptySub}>This profile is being reviewed by an admin and isn&apos;t public yet.</Text>
         </View>
       ) : (
         <ScrollView
@@ -203,7 +226,12 @@ export default function PublicProfileScreen({ route, navigation }) {
             )}
             <Text style={styles.name} numberOfLines={1}>{displayName}</Text>
             <Text style={styles.role}>
-              {ROLE_LABEL[profile.role] || 'Member'}{profile.city ? ` · ${profile.city}` : ''}
+              {ROLE_LABEL[profile.role] || 'Member'}{profile.city ? ` · ${profile.city}` : ''}{(() => {
+                const notSelf = !meId || String(meId).toLowerCase() !== String(profile.id).toLowerCase();
+                const text = notSelf ? lastSeenText(profile.last_seen) : '';
+                if (!text) return null;
+                return (<Text style={isOnline(profile.last_seen) ? styles.roleOnline : undefined}> · {text}</Text>);
+              })()}
             </Text>
             {!!profile.bio && (
               <Text style={styles.bio} numberOfLines={3}>{profile.bio}</Text>
@@ -295,9 +323,13 @@ const buildStyles = (t) => StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 40 },
   emptyTitle: { fontSize: 18, fontFamily: SYS_MED, fontWeight: '600', color: t.text, marginTop: 16 },
   emptySub: { fontSize: 14, fontFamily: SYS, color: t.sub, marginTop: 6, textAlign: 'center' },
+  draftAvatar: {
+    width: 84, height: 84, borderRadius: 42, backgroundColor: t.tile,
+    justifyContent: 'center', alignItems: 'center',
+  },
   scroll: { paddingBottom: 90, paddingTop: 6 },
   profileBlock: { alignItems: 'center', paddingHorizontal: 16, paddingTop: 18, paddingBottom: 8 },
-  avatar: { width: 84, height: 84, borderRadius: 42, backgroundColor: t.tile },
+  avatar: { width: 84, height: 84, borderRadius: 42, backgroundColor: t.tile, borderWidth: 2, borderColor: '#0A84FF' },
   avatarFallback: {
     width: 84, height: 84, borderRadius: 42, backgroundColor: '#111111',
     justifyContent: 'center', alignItems: 'center',
@@ -305,6 +337,7 @@ const buildStyles = (t) => StyleSheet.create({
   avatarText: { color: '#FFFFFF', fontSize: 28, fontFamily: SYS_MED, fontWeight: '600' },
   name: { fontSize: 22, fontFamily: SYS_MED, fontWeight: '600', color: t.text, marginTop: 12 },
   role: { fontSize: 13, fontFamily: SYS, color: t.sub, marginTop: 2 },
+  roleOnline: { color: '#34C759', fontWeight: '600' },
   bio: { fontSize: 14, fontFamily: SYS, color: t.text, marginTop: 8, textAlign: 'center', lineHeight: 20 },
   btnRow: { flexDirection: 'row', marginTop: 14, width: '100%' },
   msgBtnWrap: { flex: 1 },

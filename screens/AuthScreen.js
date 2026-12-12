@@ -121,7 +121,23 @@ export default function AuthScreen({ navigation }) {
   const [cityQuery, setCityQuery] = useState('');
   const [moverCity, setMoverCity] = useState('');
   const [detectingCity, setDetectingCity] = useState(false);
-  const [signupStep, setSignupStep] = useState(1); // 1 = Personal Details, 2 = Account Access
+  const [signupStep, setSignupStep] = useState(1); // 1 = Personal Details, 2 = Verification (agents) / Account Access (others), 3 = Account Access (agents)
+  // Agent verification questionnaire — admins review these answers before
+  // approving the account (business_name/city persist top-level too).
+  const [agentBiz, setAgentBiz] = useState('');
+  const [agentCity, setAgentCity] = useState('');
+  const [agentYears, setAgentYears] = useState('');
+  const [agentLicense, setAgentLicense] = useState('');
+  const [agentAreas, setAgentAreas] = useState('');
+  const [agentIntro, setAgentIntro] = useState('');
+
+  // Required screening answers for agents (called on step Next + submit).
+  const agentScreeningError = () => {
+    if (!agentBiz.trim()) return 'Please enter your business / agency name.';
+    if (!agentCity.trim()) return 'Please enter your operating city.';
+    if (!agentLicense.trim()) return 'Please enter your license / registration number.';
+    return null;
+  };
 
   // Animations (entrance only)
   const fadeAnim = useRef(new Animated.Value(0)).current;
@@ -170,6 +186,15 @@ export default function AuthScreen({ navigation }) {
       if (error) {
         if (isTransientError(error)) {
           Alert.alert('Connection Notice', 'Network request failed. Please check your internet connection and try again.');
+        } else if (
+          error.status === 404 ||
+          error.code === 'ACCOUNT_NOT_FOUND' ||
+          /doesn.?t exist|not found|no longer exists/i.test(error.message || '')
+        ) {
+          Alert.alert(
+            "Account Doesn't Exist",
+            "This account doesn't exist (it may have been deleted). Please check the email address or create a new account."
+          );
         } else {
           Alert.alert('Login Error', error.message);
         }
@@ -274,11 +299,26 @@ export default function AuthScreen({ navigation }) {
         return;
       }
     }
+    if (role === 'agent') {
+      const screeningError = agentScreeningError();
+      if (screeningError) {
+        Alert.alert('Verification Incomplete', screeningError);
+        return;
+      }
+    }
     try {
       setLoading(true);
       const fullPhone = `${countryCode.code}${phone.trim()}`;
       const vehicleDetails = role === 'mover'
         ? { type: vehicleType, model: vehicleModel.trim(), registration: vehicleReg.trim().toUpperCase() }
+        : null;
+      const verificationAnswers = role === 'agent'
+        ? {
+            years_experience: agentYears.trim(),
+            license_number: agentLicense.trim(),
+            areas_covered: agentAreas.trim(),
+            intro: agentIntro.trim(),
+          }
         : null;
 
       const { data, error } = await supabase.auth.signUp({
@@ -291,7 +331,10 @@ export default function AuthScreen({ navigation }) {
             phone_number: fullPhone,
             role: role,
             ...(role === 'mover' && moverCity.trim() ? { city: moverCity.trim() } : {}),
+            ...(role === 'agent' && agentCity.trim() ? { city: agentCity.trim() } : {}),
+            ...(role === 'agent' && agentBiz.trim() ? { business_name: agentBiz.trim() } : {}),
             ...(vehicleDetails ? { vehicle_details: vehicleDetails } : {}),
+            ...(verificationAnswers ? { verification_answers: verificationAnswers } : {}),
           } 
         },
       });
@@ -545,7 +588,7 @@ export default function AuthScreen({ navigation }) {
 
                   {(role === 'agent' || role === 'mover') && (
                     <View style={styles.approvalNotice}>
-                      <Ionicons name="shield-checkmark-outline" size={18} color="#C97000" style={{ marginRight: 8 }} />
+                      <Ionicons name="shield-checkmark" size={20} color={t.sub} style={{ marginRight: 10 }} />
                       <Text style={styles.approvalNoticeText}>
                         {role === 'agent'
                           ? 'Agent accounts are reviewed by an admin before going live.'
@@ -695,7 +738,7 @@ export default function AuthScreen({ navigation }) {
                       setSignupStep(2);
                     }}
                   >
-                    <Text style={styles.formPrimaryBtnText}>Next</Text>
+                    <Text style={styles.formPrimaryBtnText}>{role === 'agent' ? 'Next: Verification' : 'Next'}</Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity onPress={() => setMode('login')} style={{ marginTop: 14 }}>
@@ -706,15 +749,125 @@ export default function AuthScreen({ navigation }) {
                 </>
               )}
 
-              {/* Card 2: Account Access */}
-              {signupStep === 2 && (
+              {/* Card 2: Agent Verification Questions (agents only — reviewed by admins) */}
+              {signupStep === 2 && role === 'agent' && (
                 <>
-                  <TouchableOpacity 
-                    onPress={() => setSignupStep(1)} 
+                  <TouchableOpacity
+                    onPress={() => setSignupStep(1)}
                     style={styles.backToStepBtn}
                     activeOpacity={0.7}
                   >
                     <Text style={styles.backToStepText}>Back to Personal Details</Text>
+                  </TouchableOpacity>
+
+                  <View style={styles.formCard}>
+                    <View style={styles.inputContainer}>
+                      <View style={styles.cardHeaderRow}>
+                        <Text style={styles.cardSectionTitle}>Verification Questions</Text>
+                      </View>
+                      <Text style={[styles.switchText, { textAlign: 'left', marginBottom: 14 }]}>
+                        Admins review these answers before approving your account.
+                      </Text>
+
+                      <Text style={styles.fieldLabel}>Business / Agency Name *</Text>
+                      <View style={styles.inputWrapper}>
+                        <TextInput
+                          placeholder="e.g. Harare Prime Properties"
+                          placeholderTextColor="#8E8E93"
+                          style={styles.input}
+                          value={agentBiz}
+                          onChangeText={setAgentBiz}
+                        />
+                      </View>
+
+                      <Text style={styles.fieldLabel}>Operating City *</Text>
+                      <View style={styles.inputWrapper}>
+                        <TextInput
+                          placeholder="e.g. Harare"
+                          placeholderTextColor="#8E8E93"
+                          style={styles.input}
+                          value={agentCity}
+                          onChangeText={setAgentCity}
+                        />
+                      </View>
+
+                      <Text style={styles.fieldLabel}>Years of Experience</Text>
+                      <View style={styles.inputWrapper}>
+                        <TextInput
+                          placeholder="e.g. 3"
+                          placeholderTextColor="#8E8E93"
+                          style={styles.input}
+                          value={agentYears}
+                          onChangeText={setAgentYears}
+                          keyboardType="numeric"
+                        />
+                      </View>
+
+                      <Text style={styles.fieldLabel}>License / Registration Number *</Text>
+                      <View style={styles.inputWrapper}>
+                        <TextInput
+                          placeholder="e.g. REB-1234"
+                          placeholderTextColor="#8E8E93"
+                          style={styles.input}
+                          value={agentLicense}
+                          onChangeText={setAgentLicense}
+                          autoCapitalize="characters"
+                        />
+                      </View>
+
+                      <Text style={styles.fieldLabel}>Areas Covered</Text>
+                      <View style={styles.inputWrapper}>
+                        <TextInput
+                          placeholder="e.g. Borrowdale, Avondale, CBD"
+                          placeholderTextColor="#8E8E93"
+                          style={styles.input}
+                          value={agentAreas}
+                          onChangeText={setAgentAreas}
+                        />
+                      </View>
+
+                      <Text style={styles.fieldLabel}>About Your Business</Text>
+                      <View style={styles.textAreaWrapper}>
+                        <TextInput
+                          placeholder="Tell us about yourself and the services you offer..."
+                          placeholderTextColor="#8E8E93"
+                          style={[styles.input, { minHeight: 82, textAlignVertical: 'top' }]}
+                          value={agentIntro}
+                          onChangeText={setAgentIntro}
+                          multiline
+                          numberOfLines={4}
+                          maxLength={500}
+                        />
+                      </View>
+
+                      <TouchableOpacity
+                        style={[styles.formPrimaryBtn, { marginTop: 14 }]}
+                        activeOpacity={0.85}
+                        onPress={() => {
+                          const screeningError = agentScreeningError();
+                          if (screeningError) {
+                            Alert.alert('Verification Incomplete', screeningError);
+                            return;
+                          }
+                          setSignupStep(3);
+                        }}
+                      >
+                        <Text style={styles.formPrimaryBtnText}>Next</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                </>
+              )}
+
+              {/* Card 2/3: Account Access (step 2 for tenants/movers, step 3 for agents) */}
+              {((signupStep === 2 && role !== 'agent') || signupStep === 3) && (
+                <>
+                  <TouchableOpacity 
+                    onPress={() => setSignupStep(role === 'agent' ? 2 : 1)} 
+                    style={styles.backToStepBtn}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={styles.backToStepText}>{role === 'agent' ? 'Back to Verification' : 'Back to Personal Details'}</Text>
                   </TouchableOpacity>
 
                   <View style={styles.formCard}>
@@ -977,6 +1130,16 @@ const buildStyles = (t) => StyleSheet.create({
     height: 56,
     marginBottom: 16,
   },
+  // Multiline fields (e.g. About Your Business): fixed-height inputWrapper
+  // would clip them to 56px, so this variant grows with the content.
+  textAreaWrapper: {
+    backgroundColor: t.input,
+    borderRadius: 20,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    minHeight: 110,
+    marginBottom: 16,
+  },
   input: { flex: 1, fontWeight: '400', fontSize: 16, color: t.text },
   roleSelectorText: { flex: 1, fontWeight: '400', fontSize: 15, color: t.text },
   roleItemContent: { flexDirection: 'row', alignItems: 'center' },
@@ -1092,8 +1255,8 @@ const buildStyles = (t) => StyleSheet.create({
   formPrimaryBtnText: { color: t.bg, fontSize: 17, fontWeight: '600' },
   switchText: { textAlign: 'center', color: t.sub, fontWeight: '400', fontSize: 15 },
   switchTextBold: { color: t.text, fontWeight: '600' },
-  approvalNotice: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#EAF3FF', borderRadius: 12, padding: 12, marginBottom: 14, borderWidth: 1, borderColor: '#C9DCFB' },
-  approvalNoticeText: { flex: 1, fontWeight: '400', fontSize: 12, color: '#C97000', lineHeight: 17 },
+  approvalNotice: { flexDirection: 'row', alignItems: 'center', backgroundColor: t.input, borderRadius: 14, padding: 14, marginBottom: 14, borderWidth: StyleSheet.hairlineWidth, borderColor: t.hairline },
+  approvalNoticeText: { flex: 1, fontWeight: '500', fontSize: 13.5, color: t.sub, lineHeight: 19 },
 
   // Mover Vehicle Section
   sectionLabel: { fontWeight: '600', fontSize: 15, color: t.text, marginBottom: 12, marginTop: 4 },

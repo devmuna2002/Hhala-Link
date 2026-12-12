@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Image, Platform, Linking, Alert, Dimensions, Modal, ActivityIndicator, TextInput, KeyboardAvoidingView, Pressable, Animated } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Image, Platform, Linking, Alert, Modal, ActivityIndicator, TextInput, KeyboardAvoidingView, Pressable, Animated, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase, getSessionUser, getCachedUser } from '../supabase';
 import { NotificationService } from '../services/NotificationService';
@@ -14,6 +14,10 @@ import { useTheme } from '../utils/theme';
 import { isOpenableAdvertLink, stripAdvertLinks } from '../utils/advertLink';
 import { DetailSkeleton } from '../components/Skeleton';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+
+// Threads-style system type (no Poppins on the composer)
+const SYS = Platform.select({ ios: 'System', android: 'sans-serif' });
+const SYS_MED = Platform.select({ ios: 'System', android: 'sans-serif-medium' });
 
 function PressScale({ children, onPress, style, disabled, ...props }) {
   const scale = useRef(new Animated.Value(1)).current;
@@ -63,6 +67,27 @@ const firstMediaUrl = (p) => {
   return photo?.url || FALLBACK_IMG;
 };
 
+// Show a useful description even when the poster did not add one.
+function displayDescription(p) {
+  const raw = (p?.description || '').replace(/\s+/g, ' ').trim();
+  if (raw) return raw;
+
+  const type = (p?.property_type || 'property').replace(/[_-]/g, ' ').trim() || 'property';
+  const location = formatLocation(p);
+  const bedrooms = Number(p?.bedrooms || 0);
+  const bathrooms = Number(p?.bathrooms || 0);
+  const area = Number(p?.area_sqm || 0);
+  const purpose = (p?.listing_purpose || '').toLowerCase();
+  const availability = purpose === 'sale' ? 'for sale' : purpose === 'rent' ? 'to rent' : 'available';
+  const rooms = [];
+  if (bedrooms > 0) rooms.push(`${bedrooms} bedroom${bedrooms === 1 ? '' : 's'}`);
+  if (bathrooms > 0) rooms.push(`${bathrooms} bathroom${bathrooms === 1 ? '' : 's'}`);
+  const roomText = rooms.length ? ` offering ${rooms.join(' and ')}` : '';
+  const areaText = area > 0 ? ` across ${area}m²` : '';
+  const furnishText = p?.is_furnished ? ', furnished and ready to move into' : '';
+  return `A ${type} ${availability} in ${location}${roomText}${areaText}${furnishText}. A practical, comfortable home with easy access to local amenities and transport.`;
+}
+
 // Relative "listed x ago"
 const timeAgo = (d) => {
   if (!d) return null;
@@ -94,8 +119,9 @@ function extractFeatures(p) {
 }
 
 // Carousel slide: autoplays video slides, renders photos as images.
-// Advert posters use `contain` so the whole flyer stays viewable;
-// normal listings stay `cover` for the full-bleed look.
+// Untapped cards fill the shell (`cover`); advert posters use `contain`
+// so the whole flyer stays readable. The tapped full view passes
+// `contain` explicitly so the whole photo shows uncropped.
 function MediaSlide({ item, isActive, style, fit = 'cover' }) {
   const isFocused = useIsFocused();
   // Lazy source: off-screen slides never download the video at all.
@@ -145,7 +171,7 @@ export default function DetailScreen({ route, navigation }) {
   const [propertyItem, setPropertyItem] = useState(initialItem || null);
   const [fetchingProperty, setFetchingProperty] = useState(!initialItem);
 
-  const { width, height } = Dimensions.get('window');
+  const { width, height } = useWindowDimensions();
   const [activeIndex, setActiveIndex] = useState(0);
   const [activeTab, setActiveTab] = useState('About'); // About, Gallery, Review
   const [galleryVisible, setGalleryVisible] = useState(false);
@@ -161,6 +187,9 @@ export default function DetailScreen({ route, navigation }) {
   const [draftVisible, setDraftVisible] = useState(false);
   const [draftText, setDraftText] = useState('');
   const [draftBusy, setDraftBusy] = useState(false);
+  // Composer mode: 'chat' messages the agent, 'apply' files a reservation
+  // application directly — no chat thread, no inbox detour.
+  const [draftMode, setDraftMode] = useState('chat');
   const [similar, setSimilar] = useState([]);
   const [agentListingCount, setAgentListingCount] = useState(null);
   const [descExpanded, setDescExpanded] = useState(false);
@@ -275,7 +304,12 @@ export default function DetailScreen({ route, navigation }) {
       // Increment views count silently in background (does not block or crash screen).
       // Skipped on post-edit refreshes so returning from the editor doesn't inflate views.
       if (!skipViewCount) {
-        supabase.rpc('increment_property_views', { prop_id: resolvedId }).then(() => {}, () => {});
+        supabase.rpc('increment_property_views', { prop_id: resolvedId }).then((res) => {
+          const nextViews = res?.data?.views;
+          if (nextViews != null) {
+            setPropertyItem((prev) => (prev ? { ...prev, views: nextViews } : prev));
+          }
+        }, () => {});
       }
 
     } catch (error) {
@@ -340,6 +374,12 @@ export default function DetailScreen({ route, navigation }) {
     }
   }, [activeTab]);
 
+  // Keep the description header rating in sync with the reviews DB.
+  useEffect(() => {
+    if (propertyItem?.id) fetchReviews();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [propertyItem?.id]);
+
   async function fetchReviews() {
     try {
       setLoadingReviews(true);
@@ -374,7 +414,7 @@ export default function DetailScreen({ route, navigation }) {
 
     try {
       setSubmittingReview(true);
-      const user = await getSessionUser();
+      const user = getCachedUser() || await getSessionUser();
       if (!user) {
         Alert.alert('Login Required', 'Please log in to leave a review.');
         return;
@@ -458,21 +498,24 @@ export default function DetailScreen({ route, navigation }) {
       Alert.alert('Unavailable', 'This property does not have a listed contact.');
       return;
     }
-    // Respond on click: composer opens instantly, session validates behind it.
+    // Auth first: never flash the composer and then bounce with
+    // "Login Required" — that reads as logged-in-yet-blocked.
     setContacting(true);
-    openDraftComposer();
     try {
-      const user = await getSessionUser();
+      const user = getCachedUser() || await getSessionUser();
       if (!user) {
-        setDraftVisible(false);
         Alert.alert('Login Required', 'Please log in to contact the agent.');
         return;
       }
-      if (user.id === propertyItem.owner_id) {
-        setDraftVisible(false);
+      if (String(user.id) === String(propertyItem.owner_id)) {
         Alert.alert('Your Listing', 'This is your own listing, so there is no need to contact yourself.');
         return;
       }
+      // Respond on click: composer opens instantly for verified users.
+      setDraftMode('chat');
+      openDraftComposer();
+    } catch (_) {
+      Alert.alert('Login Required', 'Please log in to contact the agent.');
     } finally {
       setContacting(false);
     }
@@ -486,6 +529,38 @@ export default function DetailScreen({ route, navigation }) {
       const user = getCachedUser() || await getSessionUser();
       if (!user) {
         Alert.alert('Login Required', 'Please log in to contact the agent.');
+        return;
+      }
+
+      // Reserve path: file a reservation application directly. No chat
+      // thread is created and the user is NOT sent to anyone's inbox —
+      // the owner is notified server-side and reviews it in their alerts.
+      if (draftMode === 'apply') {
+        if (String(user.id) === String(propertyItem.owner_id)) {
+          setDraftVisible(false);
+          Alert.alert('Your Listing', 'This is your own listing, so there is no need to apply for it.');
+          return;
+        }
+        const body = draftText.trim();
+        const { error: appError } = await supabase
+          .from('applications')
+          .insert({ property_id: propertyItem.id, message: body || null });
+        if (appError) {
+          const msg = appError.message || '';
+          if (appError.status === 409 || /already applied/i.test(msg)) {
+            Alert.alert('Already Applied', 'You already have a pending application for this property.');
+          } else if (/not accepting|no longer available/i.test(msg)) {
+            Alert.alert('Unavailable', 'This property is no longer accepting applications.');
+          } else {
+            Alert.alert('Could Not Apply', msg || 'Please check your connection and try again.');
+          }
+          return;
+        }
+        setDraftVisible(false);
+        Alert.alert(
+          'Reservation Sent',
+          'The agent will review it and notify you of the decision.'
+        );
         return;
       }
 
@@ -580,7 +655,7 @@ export default function DetailScreen({ route, navigation }) {
   }, [propertyItem]);
 
   const checkFollowing = async () => {
-    const user = await getSessionUser();
+    const user = getCachedUser() || await getSessionUser();
     if (!user) return;
     setCurrentUserId(user.id);
     const { data } = await supabase.from('user_follows').select('id').eq('follower_id', user.id).eq('following_id', propertyItem.owner_id).single();
@@ -588,12 +663,12 @@ export default function DetailScreen({ route, navigation }) {
   };
 
   const handleFollow = async () => {
-    const user = await getSessionUser();
+    const user = getCachedUser() || await getSessionUser();
     if (!user) {
       Alert.alert('Login Required', 'Please log in to follow agents.');
       return;
     }
-    if (user.id === propertyItem.owner_id) {
+    if (String(user.id) === String(propertyItem.owner_id)) {
       Alert.alert('Notice', 'You cannot follow yourself.');
       return;
     }
@@ -616,14 +691,14 @@ export default function DetailScreen({ route, navigation }) {
   };
 
   const checkFavorite = async () => {
-    const user = await getSessionUser();
+    const user = getCachedUser() || await getSessionUser();
     if (!user) return;
     const { data } = await supabase.from('saved_properties').select('property_id').eq('user_id', user.id).eq('property_id', propertyItem.id).single();
     if (data) setIsFavorite(true);
   };
 
   const handleFavorite = async () => {
-    const user = await getSessionUser();
+    const user = getCachedUser() || await getSessionUser();
     if (!user) {
       Alert.alert('Login Required', 'Please log in to save properties.');
       return;
@@ -670,21 +745,23 @@ export default function DetailScreen({ route, navigation }) {
       Alert.alert('Unavailable', 'This property does not have a listed contact.');
       return;
     }
-    // Respond on click: composer opens instantly, session validates behind it.
+    // Auth first for the same reason as chat: no composer flash + login bounce.
     setContacting(true);
-    openDraftComposer();
     try {
-      const user = await getSessionUser();
+      const user = getCachedUser() || await getSessionUser();
       if (!user) {
-        setDraftVisible(false);
-        Alert.alert('Login Required', 'Please log in to contact the agent.');
+        Alert.alert('Login Required', 'Please log in to reserve this home.');
         return;
       }
-      if (user.id === propertyItem.owner_id) {
-        setDraftVisible(false);
-        Alert.alert('Your Listing', 'This is your own listing, so there is no need to contact yourself.');
+      if (String(user.id) === String(propertyItem.owner_id)) {
+        Alert.alert('Your Listing', 'This is your own listing, so there is no need to apply for it.');
         return;
       }
+      // Reserve files an application directly — no inbox detour.
+      setDraftMode('apply');
+      openDraftComposer();
+    } catch (_) {
+      Alert.alert('Login Required', 'Please log in to reserve this home.');
     } finally {
       setContacting(false);
     }
@@ -710,9 +787,15 @@ export default function DetailScreen({ route, navigation }) {
         </View>
 
         <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-          {/* Top Image Section — adverts fit the whole poster (contain),
-              taller shell so flyers stay readable; listings stay cover. */}
-          <View style={[styles.imageCardContainer, isAdvertDetail && styles.imageCardAdvert]}>
+          {/* Top Image Section (untapped) — fills the card (`cover`) for
+              listings, whole poster (`contain`) for advert flyers. Tapping
+              opens the uncropped full view below. Listing shell scales
+              with screen width (4:3-ish) so landscape photos stay large. */}
+          <View style={[
+            styles.imageCardContainer,
+            isAdvertDetail && styles.imageCardAdvert,
+            !isAdvertDetail && { height: Math.round((width - 32) * 0.78) || 260 },
+          ]}>
             {images.length > 0 ? (
               <TouchableOpacity activeOpacity={0.9} onPress={() => setGalleryVisible(true)} style={{ height: '100%' }}>
                 <ScrollView 
@@ -809,7 +892,7 @@ export default function DetailScreen({ route, navigation }) {
               <Text style={styles.descBody} numberOfLines={descExpanded ? undefined : 3}>
                 {isAdvertDetail
                   ? stripAdvertLinks(propertyItem.description)
-                  : (propertyItem.description || "Sprawled in the heart of the city, this contemporary gem offers a perfect blend of style and functionality. Featuring 2 bedrooms and 2 bathrooms, this square foot home welcomes you with an open living space...")}
+                  : displayDescription(propertyItem)}
               </Text>
               <TouchableOpacity onPress={() => setDescExpanded(e => !e)} hitSlop={{ top: 6, bottom: 6 }}>
                 <Text style={styles.readMoreText}>{descExpanded ? 'Show less' : 'Read More'}</Text>
@@ -1023,7 +1106,7 @@ export default function DetailScreen({ route, navigation }) {
               </View>
             </View>
 
-            {propertyItem?.owner?.role !== 'tenant' && currentUserId !== propertyItem?.owner_id && (
+            {propertyItem?.owner?.role !== 'tenant' && String(currentUserId || '') !== String(propertyItem?.owner_id || '') && (
               <PressScale 
                 style={[styles.modalFollowBtn, isFollowing && styles.modalFollowingBtn]} 
                 onPress={handleFollow}
@@ -1045,7 +1128,9 @@ export default function DetailScreen({ route, navigation }) {
           <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={() => !draftBusy && setDraftVisible(false)} />
           <View style={styles.draftCard}>
             <Text style={styles.draftTitle}>
-              Message {propertyItem?.owner ? `${propertyItem.owner.first_name || ''} ${propertyItem.owner.last_name || ''}`.trim() || 'Agent' : 'Agent'}
+              {draftMode === 'apply'
+                ? 'Reserve this home'
+                : `Message ${propertyItem?.owner ? `${propertyItem.owner.first_name || ''} ${propertyItem.owner.last_name || ''}`.trim() || 'Agent' : 'Agent'}`}
             </Text>
             {propertyItem?.title ? (
               <Text style={styles.draftSub} numberOfLines={1}>Re: {propertyItem.title}</Text>
@@ -1056,7 +1141,7 @@ export default function DetailScreen({ route, navigation }) {
               onChangeText={setDraftText}
               multiline
               autoFocus
-              placeholder="Write your message..."
+              placeholder={draftMode === 'apply' ? 'Add a note for the agent (optional)…' : 'Write your message...'}
               placeholderTextColor="#8E8E93"
               textAlignVertical="top"
             />
@@ -1079,8 +1164,8 @@ export default function DetailScreen({ route, navigation }) {
                   <ActivityIndicator size="small" color={t.bg} />
                 ) : (
                   <>
-                    <Ionicons name="send" size={15} color={t.bg} style={{ marginRight: 6 }} />
-                    <Text style={styles.draftSendText}>Send Message</Text>
+                    <Ionicons name="send" size={17} color={t.bg} style={{ marginRight: 6 }} />
+                    <Text style={styles.draftSendText}>{draftMode === 'apply' ? 'Send Application' : 'Send Message'}</Text>
                   </>
                 )}
               </TouchableOpacity>
@@ -1089,19 +1174,30 @@ export default function DetailScreen({ route, navigation }) {
         </View>
       </Modal>
 
-      {/* Gallery Modal */}
+      {/* Gallery Modal — tapped picture opens full-size and UNCROPPED:
+          `contain` for every listing (not just adverts) so the whole
+          photo / flyer / video frame is visible, letterboxed if needed. */}
       <Modal visible={galleryVisible} transparent animationType="fade">
         <View style={styles.galleryModal}>
-          <TouchableOpacity style={styles.closeGallery} onPress={() => setGalleryVisible(false)}>
+          <TouchableOpacity style={styles.closeGallery} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} onPress={() => setGalleryVisible(false)}>
             <Ionicons name="close" size={32} color="#FFF" />
           </TouchableOpacity>
-          <ScrollView 
-            horizontal 
-            pagingEnabled 
+          {images.length > 1 && (
+            <View style={styles.galleryCounter} pointerEvents="none">
+              <Text style={styles.galleryCounterText}>{activeIndex + 1} / {images.length}</Text>
+            </View>
+          )}
+          <ScrollView
+            horizontal
+            pagingEnabled
+            showsHorizontalScrollIndicator={false}
+            bounces={false}
+            scrollEventThrottle={16}
+            onScroll={handleScroll}
             contentOffset={{ x: activeIndex * width, y: 0 }}
           >
             {images.map((img, i) => (
-              <MediaSlide key={i} item={img} isActive={activeIndex === i} fit={isAdvertDetail ? 'contain' : 'cover'} style={{ width, height: height * 0.7, marginTop: height * 0.15 }} />
+              <MediaSlide key={i} item={img} isActive={activeIndex === i} fit="contain" style={{ width, height: height * 0.7, marginTop: height * 0.15 }} />
             ))}
           </ScrollView>
         </View>
@@ -1338,7 +1434,7 @@ const buildStyles = (t) => StyleSheet.create({
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
   agentModal: { backgroundColor: t.card, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 26, alignItems: 'center' },
   modalHandle: { width: 36, height: 4, borderRadius: 2, backgroundColor: '#E0E0E5', marginBottom: 18 },
-  agentModalAvatar: { width: 72, height: 72, borderRadius: 36, backgroundColor: t.tile, justifyContent: 'center', alignItems: 'center', marginBottom: 14 },
+  agentModalAvatar: { width: 72, height: 72, borderRadius: 36, backgroundColor: t.tile, justifyContent: 'center', alignItems: 'center', marginBottom: 14, borderWidth: 2, borderColor: '#0A84FF' },
   agentModalName: { fontSize: 18, fontFamily: 'Poppins_700Bold', color: t.text },
   agentModalRole: { fontSize: 12, fontFamily: 'Poppins_400Regular', color: t.sub, marginBottom: 18, textTransform: 'capitalize' },
   agentStats: { flexDirection: 'row', justifyContent: 'space-around', width: '100%', marginBottom: 24, backgroundColor: t.input, borderRadius: 14, paddingVertical: 14 },
@@ -1357,49 +1453,61 @@ const buildStyles = (t) => StyleSheet.create({
   draftCard: {
     width: '100%',
     backgroundColor: t.card,
-    borderRadius: 20,
-    padding: 20,
+    borderRadius: 24,
+    padding: 24,
     shadowColor: '#000',
     shadowOpacity: 0.2,
     shadowRadius: 20,
     shadowOffset: { width: 0, height: 6 },
     elevation: Platform.OS === 'android' ? 0 : 20,
   },
-  draftTitle: { fontFamily: 'Poppins_600SemiBold', fontSize: 17, color: t.text },
-  draftSub: { fontFamily: 'Poppins_400Regular', fontSize: 12.5, color: t.sub, marginTop: 2, marginBottom: 12 },
+  draftTitle: { fontFamily: SYS_MED, fontWeight: '700', fontSize: 21, color: t.text },
+  draftSub: { fontFamily: SYS, fontSize: 14, color: t.sub, marginTop: 4, marginBottom: 14 },
   draftInput: {
     backgroundColor: t.input,
-    borderRadius: 14,
-    padding: 14,
-    minHeight: 120,
-    fontFamily: 'Poppins_400Regular',
-    fontSize: 14,
+    borderRadius: 16,
+    padding: 16,
+    minHeight: 150,
+    fontFamily: SYS,
+    fontSize: 16,
+    lineHeight: 23,
     color: t.text,
-    marginBottom: 16,
+    marginBottom: 18,
   },
   draftActions: { flexDirection: 'row', gap: 10 },
   draftCancelBtn: {
     flex: 1,
-    height: 52,
+    height: 58,
     borderRadius: 999,
     backgroundColor: t.input,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  draftCancelText: { fontFamily: 'Poppins_600SemiBold', fontSize: 15, color: t.sub },
+  draftCancelText: { fontFamily: SYS_MED, fontWeight: '600', fontSize: 17, color: t.sub },
   draftSendBtn: {
     flex: 1.6,
-    height: 52,
+    height: 58,
     borderRadius: 999,
     backgroundColor: t.text,
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
   },
-  draftSendText: { fontFamily: 'Poppins_600SemiBold', fontSize: 15, color: t.bg },
+  draftSendText: { fontFamily: SYS_MED, fontWeight: '700', fontSize: 17, color: t.bg },
 
   galleryModal: { flex: 1, backgroundColor: '#000', justifyContent: 'center' },
   closeGallery: { position: 'absolute', top: 50, right: 20, zIndex: 10 },
+  galleryCounter: {
+    position: 'absolute',
+    top: Platform.OS === 'ios' ? 52 : 48,
+    left: 20,
+    zIndex: 10,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  galleryCounterText: { color: '#FFF', fontFamily: 'Poppins_700Bold', fontSize: 11, letterSpacing: 1 },
   galleryGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   gridItem: { width: '47%', aspectRatio: 1.2, borderRadius: 14, overflow: 'hidden', backgroundColor: t.tile },
   gridImage: { width: '100%', height: '100%' },

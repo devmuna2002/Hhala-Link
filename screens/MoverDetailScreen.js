@@ -147,7 +147,7 @@ export default function MoverDetailScreen({ route, navigation }) {
 
   return (
     <View style={styles.container}>
-      <StatusBar barStyle={t.statusBar} backgroundColor={t.bg} />
+      <StatusBar barStyle={t.statusBar} />
 
       {/* Nav — plain chevron, no title bar */}
       <View style={styles.navBar}>

@@ -169,7 +169,7 @@ const buildStyles = (t) => StyleSheet.create({
   
   list: { paddingHorizontal: 20, paddingBottom: 120 },
   chatRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 24 },
-  avatar: { width: 56, height: 56, borderRadius: 28, backgroundColor: t.tile, justifyContent: 'center', alignItems: 'center', marginRight: 16, overflow: 'hidden' },
+  avatar: { width: 56, height: 56, borderRadius: 28, backgroundColor: t.tile, justifyContent: 'center', alignItems: 'center', marginRight: 16, overflow: 'hidden', borderWidth: 2, borderColor: '#0A84FF' },
   avatarImage: { width: '100%', height: '100%', borderRadius: 28 },
   chatInfo: { flex: 1, borderBottomWidth: 1, borderBottomColor: t.hairline, paddingBottom: 16 },
   topRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 },

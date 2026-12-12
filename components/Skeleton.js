@@ -1,11 +1,13 @@
 import React, { useEffect, useRef } from 'react';
 import { Animated, View, StyleSheet } from 'react-native';
+import { useTheme } from '../utils/theme';
 
 // Shimmer placeholder kit — pulsing gray blocks shaped like the content
 // being fetched, so loading states preview the layout instead of a bare
 // spinner. Opacity animation runs on the native driver (cheap, 60fps).
 
 export function SkeletonBlock({ width, height, borderRadius = 8, style }) {
+  const { t } = useTheme();
   const opacity = useRef(new Animated.Value(0.45)).current;
   useEffect(() => {
     const loop = Animated.loop(
@@ -19,15 +21,16 @@ export function SkeletonBlock({ width, height, borderRadius = 8, style }) {
   }, [opacity]);
   return (
     <Animated.View
-      style={[{ width, height, borderRadius, backgroundColor: '#E8EAED', opacity }, style]}
+      style={[{ width, height, borderRadius, backgroundColor: t.bg === '#000000' ? '#2A2A2E' : '#E8EAED', opacity }, style]}
     />
   );
 }
 
 // Feed card placeholder — mirrors ListingCard (media + title + location).
 export function ListingCardSkeleton({ wide = true } = {}) {
+  const { t } = useTheme();
   return (
-    <View style={styles.card}>
+    <View style={[styles.card, { backgroundColor: t.card, borderColor: t.hairline2 }]}>
       <SkeletonBlock width="100%" height={wide ? 190 : 155} borderRadius={0} />
       <View style={styles.cardBody}>
         <SkeletonBlock width="55%" height={14} borderRadius={7} style={{ marginBottom: 8 }} />

@@ -89,7 +89,7 @@ export default function MyDraftsScreen({ navigation }) {
           <ActivityIndicator size="small" color={t.sub} style={{ marginTop: 40 }} />
         ) : drafts.length === 0 ? (
           <View style={styles.emptyBox}>
-            <Ionicons name="document-outline" size={48} color={t.sub} style={{ opacity: 0.4, marginBottom: 14 }} />
+            <Ionicons name="document" size={48} color={t.sub} style={{ opacity: 0.4, marginBottom: 14 }} />
             <Text style={styles.emptyTitle}>No drafts yet</Text>
             <Text style={styles.emptySub}>Start a listing and tap Draft — it will wait for you here.</Text>
             <TouchableOpacity style={styles.emptyBtn} onPress={() => navigation.navigate('AddListing')} activeOpacity={0.85}>
@@ -122,7 +122,7 @@ export default function MyDraftsScreen({ navigation }) {
                     </View>
                   ) : (
                     <View style={[styles.thumb, styles.thumbEmpty]}>
-                      <Ionicons name="image-outline" size={22} color={t.sub} />
+                      <Ionicons name="image" size={22} color={t.sub} />
                     </View>
                   )}
                   <View style={styles.body}>

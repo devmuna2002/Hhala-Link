@@ -60,7 +60,12 @@ export default function AvatarUploadModal({ visible, user, profile, onAvatarSave
       }
 
       if (!result.canceled && result.assets?.[0]) {
-        setAvatarUri(result.assets[0].uri);
+        const pickedUri = result.assets[0].uri;
+        setAvatarUri(pickedUri);
+        // Upload IS the save: the OS crop screen only previews. Start the
+        // real upload immediately so users never lose the photo by stopping
+        // after crop. The Save button below remains as a retry fallback.
+        handleSaveAvatar(pickedUri).catch(() => {});
       }
     } catch (e) {
       console.log('Image pick error:', e);
@@ -68,8 +73,11 @@ export default function AvatarUploadModal({ visible, user, profile, onAvatarSave
     }
   };
 
-  const handleSaveAvatar = async () => {
-    if (!avatarUri) {
+  const handleSaveAvatar = async (uriOverride = null) => {
+    // uriOverride is only ever a string from the auto-save path. A tap
+    // event (from onPress) is ignored — the saved photo is avatarUri.
+    const sourceUri = typeof uriOverride === 'string' && uriOverride ? uriOverride : avatarUri;
+    if (!sourceUri) {
       Alert.alert('Choose Photo', 'Please select or take a photo first.');
       return;
     }
@@ -78,10 +86,10 @@ export default function AvatarUploadModal({ visible, user, profile, onAvatarSave
     try {
       // Shrink first: a 768px JPEG uploads several times faster than a
       // full-resolution camera photo and is plenty for an avatar.
-      let uploadUri = avatarUri;
+      let uploadUri = sourceUri;
       try {
         const small = await manipulateAsync(
-          avatarUri,
+          sourceUri,
           [{ resize: { width: 768 } }],
           { compress: 0.7, format: SaveFormat.JPEG }
         );
@@ -173,28 +181,33 @@ export default function AvatarUploadModal({ visible, user, profile, onAvatarSave
 
           {/* Source rows */}
           <View style={styles.rows}>
-            <TouchableOpacity style={styles.row} onPress={() => pickImage(false)} activeOpacity={0.6}>
-              <Ionicons name="images-outline" size={22} color={t.text} />
+            <TouchableOpacity style={[styles.row, uploading && styles.rowDisabled]} onPress={() => pickImage(false)} activeOpacity={0.6} disabled={uploading}>
+              <Ionicons name="images" size={22} color={t.text} />
               <Text style={styles.rowText}>Choose from library</Text>
               <Ionicons name="chevron-forward" size={18} color={t.sub} />
             </TouchableOpacity>
             <View style={styles.rowDivider} />
-            <TouchableOpacity style={styles.row} onPress={() => pickImage(true)} activeOpacity={0.6}>
-              <Ionicons name="camera-outline" size={22} color={t.text} />
+            <TouchableOpacity style={[styles.row, uploading && styles.rowDisabled]} onPress={() => pickImage(true)} activeOpacity={0.6} disabled={uploading}>
+              <Ionicons name="camera" size={22} color={t.text} />
               <Text style={styles.rowText}>Take photo</Text>
               <Ionicons name="chevron-forward" size={18} color={t.sub} />
             </TouchableOpacity>
           </View>
 
-          {/* Primary Save Button */}
+          {/* Primary Save Button — the tapped Save triggers the same upload
+              as the auto-save path; the spinner stays on the button while
+              uploading so the user sees "Saving…" instead of a frozen Save. */}
           <TouchableOpacity
-            style={[styles.saveBtn, !avatarUri && styles.saveBtnDisabled]}
-            onPress={handleSaveAvatar}
+            style={[styles.saveBtn, (!avatarUri || uploading) && styles.saveBtnDisabled]}
+            onPress={() => handleSaveAvatar()}
             disabled={uploading || !avatarUri}
             activeOpacity={0.8}
           >
             {uploading ? (
-              <ActivityIndicator color={t.bg} size="small" />
+              <>
+                <ActivityIndicator color={t.bg} size="small" style={{ marginRight: 8 }} />
+                <Text style={styles.saveBtnText}>Saving…</Text>
+              </>
             ) : (
               <Text style={styles.saveBtnText}>Save</Text>
             )}
@@ -321,6 +334,9 @@ const buildStyles = (t) => StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 14,
     gap: 12,
+  },
+  rowDisabled: {
+    opacity: 0.5,
   },
   rowDivider: {
     height: StyleSheet.hairlineWidth,

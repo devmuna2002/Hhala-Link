@@ -83,7 +83,7 @@ export default function SavedScreen({ navigation }) {
 
   return (
     <View style={styles.root}>
-      <StatusBar barStyle={t.statusBar} backgroundColor={t.bg} />
+      <StatusBar barStyle={t.statusBar} />
       <View style={styles.header}>
         <View style={styles.headerTopRow}>
           {navigation?.canGoBack?.() ? (

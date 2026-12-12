@@ -178,7 +178,7 @@ export default function SettingsScreen({ navigation }) {
 
   return (
     <View style={styles.root}>
-      <StatusBar barStyle={t.statusBar} backgroundColor={t.bg} />
+      <StatusBar barStyle={t.statusBar} />
 
       {/* Threads header */}
       <View style={styles.header}>

@@ -273,7 +273,7 @@ export default function NotificationDetailScreen({ route, navigation }) {
 
   return (
     <View style={styles.container}>
-      <StatusBar barStyle={t.statusBar} backgroundColor={t.bg} />
+      <StatusBar barStyle={t.statusBar} />
       {/* Back only — like a Threads thread view */}
       <View style={styles.header}>
         <TouchableOpacity
