@@ -8,7 +8,7 @@ export default defineConfig({
     port: 5174,
     proxy: {
       '/api': {
-        target: 'https://hlala.raisdaglobal.co.zw',
+        target: 'https://api.bluebrands.co.zw',
         changeOrigin: true,
       },
     },

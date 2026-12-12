@@ -45,4 +45,4 @@ npm run desktop:build
 Notes:
 
 - The packaged app loads the bundled `dist/` build, so run `desktop:build` (which rebuilds `dist` first) before distributing.
-- The app talks to the same API (`VITE_POSTGRES_API_URL` at build time, proxied to `https://hlala.raisdaglobal.co.zw` in dev). External links open in the system browser.
+- The app talks to the same API (`VITE_POSTGRES_API_URL` at build time, proxied to `https://api.bluebrands.co.zw` in dev). External links open in the system browser.

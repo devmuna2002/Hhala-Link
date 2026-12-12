@@ -15,7 +15,7 @@
 
 const HLALA_API_URL = (
     (typeof window !== "undefined" && window.HLALA_API_URL) ||
-    "https://hlala.raisdaglobal.co.zw/api"
+    "https://api.bluebrands.co.zw/api"
 ).replace(/\/$/, "");
 
 // Absolute site base for same-origin fetches elsewhere (push, contact).
@@ -236,6 +236,71 @@ const HlalaAuth = {
                     },
                     error: null
                 };
+            }
+
+            // Deleted account: the JWT still verifies but the profile row is
+            // gone, so /profiles/me answers 404 ("User profile not found").
+            // Re-check once to rule out a transient race, then drop the
+            // local session so a deleted user is signed out automatically.
+            // Any non-404 outcome stays tolerant (cached session, as below).
+            if (result.error.status === 404) {
+                let gone = true;
+
+                try {
+                    await new Promise(
+                        r => setTimeout(r, 1500)
+                    );
+
+                    const retry =
+                        await apiRequest(
+                            "/profiles/me"
+                        );
+
+                    if (!retry.error) {
+                        gone = false;
+
+                        const user =
+                            retry.data?.user ||
+                            storedUser;
+
+                        storeSession(
+                            token,
+                            user
+                        );
+
+                        return {
+                            data: {
+                                session: {
+                                    access_token: token,
+                                    user
+                                }
+                            },
+                            error: null
+                        };
+                    }
+
+                    if (retry.error.status !== 404) {
+                        gone = false;
+                    }
+                } catch (_) {
+                    gone = false;
+                }
+
+                if (gone) {
+                    clearSession();
+
+                    notifyAuth(
+                        "SIGNED_OUT",
+                        null
+                    );
+
+                    return {
+                        data: {
+                            session: null
+                        },
+                        error: null
+                    };
+                }
             }
 
             return {

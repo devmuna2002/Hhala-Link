@@ -66,7 +66,7 @@ const Stack = createNativeStackNavigator();
 const EXPO_PUBLIC_API_URL = (
   process.env.EXPO_PUBLIC_API_URL ||
   Constants.expoConfig?.extra?.apiUrl ||
-  'https://hlala.raisdaglobal.co.zw'
+  'https://api.bluebrands.co.zw'
 ).replace(/\/$/, '');
 
 const API_BASE = `${EXPO_PUBLIC_API_URL}/api`;

@@ -11,7 +11,7 @@ const path = require("node:path");
 const os = require("node:os");
 const { Pool } = require("pg");
 
-const API_ORIGIN = process.env.API_ORIGIN || "https://hlala.raisdaglobal.co.zw";
+const API_ORIGIN = process.env.API_ORIGIN || "https://api.bluebrands.co.zw";
 const outRoot = process.env.MEDIA_OUT || path.join(os.tmpdir(), "hlala-api-uploads");
 const sqlOut = process.env.MEDIA_SQL || path.join(os.tmpdir(), "hlala-media-urls.sql");
 

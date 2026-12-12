@@ -24,7 +24,7 @@ Supabase is only the one-off *source* for the data import below.
 2. **Application root**: e.g. `hlala-api` (a folder in your home directory, NOT
    inside `public_html`). **Startup file**: `server.js`.
 3. **Application URL**: your API subdomain with SSL, e.g.
-   `https://hlala.raisdaglobal.co.zw` (path box empty).
+   `https://api.bluebrands.co.zw` (path box empty).
 4. Upload `hlala-link-api-mysql-cpanel.zip` into the application root and
    **Extract** it so `server.js` sits directly inside `hlala-api/`. Delete the
    zip afterwards. If an older (PostgreSQL) backend is already there, delete
@@ -43,7 +43,7 @@ Add each in the app's Environment Variables section:
 | `MYSQL_USER` | Full prefixed DB username |
 | `MYSQL_PASSWORD` | The MySQL user's password |
 | `JWT_SECRET` | Fresh random secret, min 32 bytes (generate: `node -e "console.log(require('crypto').randomBytes(48).toString('base64'))"`) |
-| `CORS_ORIGINS` | Exact frontend origin(s), comma-separated, e.g. `https://raisdaglobal.co.zw,https://www.raisdaglobal.co.zw` |
+| `CORS_ORIGINS` | Exact frontend origin(s), comma-separated, e.g. `https://bluebrands.co.zw,https://www.bluebrands.co.zw` |
 | `UPLOAD_DIR` | `/home/<user>/api-uploads` (outside `public_html`) |
 | `DB_POOL_MAX` | `5` |
 
